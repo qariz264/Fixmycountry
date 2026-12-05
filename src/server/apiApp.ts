@@ -1,9 +1,9 @@
 import express from 'express';
 import crypto from 'crypto';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
-import { INITIAL_AUTHORITIES, INITIAL_REPORTS } from '../data/initialData';
-import { getAuthorityForCategory } from '../utils/authorityMatcher';
-import { IssueReport, AuthorityInfo } from '../types';
+import { INITIAL_AUTHORITIES, INITIAL_REPORTS } from '../data/initialData.js';
+import { getAuthorityForCategory } from '../utils/authorityMatcher.js';
+import { IssueReport, AuthorityInfo } from '../types.js';
 
 // Candidate Resend API keys and sender resolution
 function getCandidateResendApiKeys(): string[] {
@@ -176,7 +176,35 @@ function verifyVerificationToken(
 }
 
 export const apiApp = express();
-apiApp.use(express.json({ limit: '25mb' }));
+
+// Normalize Vercel rewritten URLs and avoid hanging if Vercel runtime pre-parsed req.body
+apiApp.use((req, res, next) => {
+  const originalUrl = req.headers?.['x-vercel-original-url'] || req.headers?.['x-matched-path'];
+  if (typeof req.url === 'string' && !req.url.startsWith('/api/') && typeof originalUrl === 'string' && originalUrl.startsWith('/api/')) {
+    req.url = originalUrl;
+  }
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'string') {
+      try {
+        req.body = req.body.trim() ? JSON.parse(req.body) : {};
+      } catch {
+        // leave body as-is if not JSON
+      }
+    }
+    if (Buffer.isBuffer(req.body)) {
+      try {
+        const text = req.body.toString('utf8').trim();
+        req.body = text ? JSON.parse(text) : {};
+      } catch {
+        // leave body as-is
+      }
+    }
+    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      return next();
+    }
+  }
+  return express.json({ limit: '25mb' })(req, res, next);
+});
 
 // In-memory store fallback
 let reportsStore: IssueReport[] = [...INITIAL_REPORTS];
@@ -1427,14 +1455,31 @@ apiApp.post('/api/ai/assistant/stream', async (req, res) => {
   }
 
   try {
-    const stream = await ai.models.generateContentStream({
-      model: 'gemini-3.1-flash-lite',
-      contents,
-      config: {
-        systemInstruction: buildFixySystemInstruction(context),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
+    let stream;
+    try {
+      stream = await ai.models.generateContentStream({
+        model: 'gemini-3.1-flash-lite',
+        contents,
+        config: {
+          systemInstruction: buildFixySystemInstruction(context),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
+        }
+      });
+    } catch (primaryErr: any) {
+      const msg = String(primaryErr?.message || '');
+      if (msg.includes('404') || msg.toLowerCase().includes('not found') || primaryErr?.status === 404) {
+        stream = await ai.models.generateContentStream({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction: buildFixySystemInstruction(context),
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          }
+        });
+      } else {
+        throw primaryErr;
       }
-    });
+    }
 
     let fullReply = '';
     for await (const chunk of stream) {
@@ -1489,14 +1534,31 @@ apiApp.post('/api/ai/assistant', async (req, res) => {
   }
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
-      contents,
-      config: {
-        systemInstruction: buildFixySystemInstruction(context),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents,
+        config: {
+          systemInstruction: buildFixySystemInstruction(context),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
+        }
+      });
+    } catch (primaryErr: any) {
+      const msg = String(primaryErr?.message || '');
+      if (msg.includes('404') || msg.toLowerCase().includes('not found') || primaryErr?.status === 404) {
+        response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction: buildFixySystemInstruction(context),
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          }
+        });
+      } else {
+        throw primaryErr;
       }
-    });
+    }
 
     const reply = response.text || 'Jambo! I am here to help you with civic issues across Kenya.';
     if (isSingleTurn && response.text) {
@@ -1509,6 +1571,12 @@ apiApp.post('/api/ai/assistant', async (req, res) => {
       error: err?.message || 'Failed to generate response from Fixy AI.'
     });
   }
+});
+
+apiApp.use('/api', (req, res) => {
+  res.status(404).json({
+    error: `API route not found: ${req.method} ${req.originalUrl || req.url}`
+  });
 });
 
 export default apiApp;

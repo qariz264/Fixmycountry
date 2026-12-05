@@ -79,32 +79,34 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ language }
     setStreamingId(null);
 
     try {
+      const payloadBody = JSON.stringify({
+        message: textToSend,
+        history: recentHistory,
+        context: 'User asking civic assistant on FixMyCountry platform'
+      });
+
+      const fetchFallbackReply = async (streamErrorMsg?: string): Promise<string> => {
+        const fallbackRes = await fetch('/api/ai/assistant', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payloadBody,
+          signal: controller.signal
+        });
+        const fallbackData = await fallbackRes.json().catch(() => ({}));
+        if (!fallbackRes.ok || fallbackData.error || !fallbackData.reply) {
+          throw new Error(fallbackData.error || streamErrorMsg || `Request failed (${fallbackRes.status})`);
+        }
+        return fallbackData.reply;
+      };
+
       const res = await fetch('/api/ai/assistant/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: textToSend,
-          history: recentHistory,
-          context: 'User asking civic assistant on FixMyCountry platform'
-        }),
+        body: payloadBody,
         signal: controller.signal
       });
 
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `Request failed (${res.status})`);
-      }
-
-      if (!res.body) {
-        throw new Error('Streaming response body unavailable.');
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let accumulatedText = '';
       let aiBubbleAdded = false;
-
       const ensureBubbleAndUpdate = (text: string, isError = false) => {
         if (!aiBubbleAdded) {
           aiBubbleAdded = true;
@@ -126,6 +128,20 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ language }
           );
         }
       };
+
+      if (!res.ok || !res.body) {
+        const errBody = await res.json().catch(() => ({}));
+        const streamErr = errBody.error || `Request failed (${res.status})`;
+        const fallbackReply = await fetchFallbackReply(streamErr);
+        ensureBubbleAndUpdate(fallbackReply);
+        setStreamingId(null);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let accumulatedText = '';
 
       while (true) {
         const { done, value } = await reader.read();
@@ -158,12 +174,9 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ language }
       }
 
       if (!aiBubbleAdded) {
-        ensureBubbleAndUpdate(
-          language === 'sw'
-            ? 'Samahani, sikupata jibu. Tafadhali jaribu tena.'
-            : 'I could not generate a response. Please try asking again.',
-          true
-        );
+        const fallbackReply = await fetchFallbackReply();
+        ensureBubbleAndUpdate(fallbackReply);
+        setStreamingId(null);
       }
     } catch (err: any) {
       if (err?.name === 'AbortError') return;

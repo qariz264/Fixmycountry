@@ -1,4 +1,4 @@
-import { AuthorityInfo, IssueReport, UserProfile } from '../types';
+import { AuthorityInfo, IssueReport, UserProfile } from '../types.js';
 
 export const KENYA_COUNTIES = [
   'Nairobi', 'Mombasa', 'Kisumu', 'Nakuru', 'Uasin Gishu', 'Kiambu', 'Machakos', 'Kilifi', 'Nyeri', 'Kisii',

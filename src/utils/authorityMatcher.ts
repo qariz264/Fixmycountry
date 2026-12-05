@@ -1,5 +1,5 @@
-import { AuthorityInfo, IssueCategory } from '../types';
-import { NATIONAL_AUTHORITIES, generateAllCountyMinistries } from '../data/initialData';
+import { AuthorityInfo, IssueCategory } from '../types.js';
+import { NATIONAL_AUTHORITIES, generateAllCountyMinistries } from '../data/initialData.js';
 
 export const ALL_AUTHORITIES: AuthorityInfo[] = [
   ...NATIONAL_AUTHORITIES,
