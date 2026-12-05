@@ -30,11 +30,12 @@ import { IssueCategory, UrgencyLevel, IssueReport, AuthorityInfo, UserProfile } 
 import { KENYA_COUNTIES } from '../data/initialData';
 import { getAuthorityForCategory, detectRoadAuthority, getCategoryAuthorityGuidance, ALL_AUTHORITIES } from '../utils/authorityMatcher';
 import { searchKenyanLocations, LocationSuggestion, KENYAN_LOCATION_SUGGESTIONS } from '../data/kenyanLocations';
+import { compressImageFile } from '../utils/imageUtils';
 
 interface ReportIssueModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSubmitReport: (newReport: Partial<IssueReport>) => void;
+  onSubmitReport: (newReport: Partial<IssueReport>) => Promise<IssueReport | void>;
   language: 'en' | 'sw';
   currentUser?: UserProfile | null;
 }
@@ -145,11 +146,13 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     setShowLocationDropdown(false);
   };
 
-  // AI Analysis State
+  // AI Analysis & Submission State
   const [analyzingAi, setAnalyzingAi] = useState(false);
   const [aiAnalysisResult, setAiAnalysisResult] = useState<any | null>(null);
   const [complaintPreview, setComplaintPreview] = useState<{ en: string; sw: string } | null>(null);
   const [activeLangTab, setActiveLangTab] = useState<'en' | 'sw'>('en');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -193,20 +196,19 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     }
   };
 
-  // Add media file from device (photos / videos)
-  const handleDeviceFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Add media file from device (compressed for cloud persistence)
+  const handleDeviceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    (Array.from(files) as File[]).forEach((file: File) => {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          setPhotos(prev => [...prev, event.target!.result as string]);
-        }
-      };
-      reader.readAsDataURL(file as Blob);
-    });
+    for (const file of Array.from(files) as File[]) {
+      try {
+        const compressed = await compressImageFile(file);
+        setPhotos((prev) => [...prev.slice(0, 3), compressed]);
+      } catch (err: any) {
+        setSubmitError(err?.message || 'Unable to attach file. Please select an image photo.');
+      }
+    }
 
     if (e.target) e.target.value = '';
   };
@@ -274,8 +276,11 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   };
 
   // Submit Handler
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitError(null);
+    setSubmitting(true);
 
     const reporterData = isAnonymous
       ? {
@@ -331,8 +336,21 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       }
     };
 
-    onSubmitReport(reportData);
-    onClose();
+    try {
+      await onSubmitReport(reportData);
+      setTitle('');
+      setDescription('');
+      setPhotos([]);
+      setAiAnalysisResult(null);
+      setComplaintPreview(null);
+      setPinnedLocationLabel('');
+      setLocationSearchQuery('');
+      onClose();
+    } catch (err: any) {
+      setSubmitError(err?.message || (language === 'sw' ? 'Imeshindwa kuhifadhi ripoti. Tafadhali jaribu tena.' : 'Failed to publish report to the public registry. Please try again.'));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -1166,20 +1184,34 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
             )}
           </div>
 
+          {submitError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center space-x-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           {/* Submit CTA */}
           <div className="pt-4 border-t border-slate-100 flex items-center justify-end space-x-3">
             <button
               type="button"
               onClick={onClose}
-              className="h-11 px-5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 flex items-center justify-center transition-colors"
+              disabled={submitting}
+              className="h-11 px-5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 flex items-center justify-center transition-colors disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="h-11 px-6 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-md shadow-teal-700/20 flex items-center justify-center transition-all hover:scale-[1.01]"
+              disabled={submitting}
+              className="h-11 px-6 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-teal-400 text-white text-xs font-bold shadow-md shadow-teal-700/20 flex items-center justify-center space-x-2 transition-all hover:scale-[1.01]"
             >
-              {language === 'sw' ? 'Wasilisha Ripoti Kwenye Daftari la Umma' : 'Submit Issue to Public Registry'}
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>
+                {submitting
+                  ? (language === 'sw' ? 'Inawasilisha...' : 'Publishing...')
+                  : (language === 'sw' ? 'Wasilisha Ripoti Kwenye Daftari la Umma' : 'Submit Issue to Public Registry')}
+              </span>
             </button>
           </div>
 

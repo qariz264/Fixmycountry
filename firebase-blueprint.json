@@ -1,0 +1,288 @@
+{
+  "entities": {
+    "PublicReport": {
+      "title": "PublicReport",
+      "description": "A public civic infrastructure or whistleblower issue report visible across all users and devices.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referenceNumber": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "urgency": {
+          "type": "string",
+          "enum": ["Low", "Medium", "High", "Critical"]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Reported",
+            "Verified",
+            "Complaint Generated",
+            "Sent to Authority",
+            "Acknowledged",
+            "Assigned",
+            "In Progress",
+            "Resolved",
+            "Closed"
+          ]
+        },
+        "photos": {
+          "type": "array",
+          "description": "Compressed image data URLs or web image URLs (max 4)"
+        },
+        "videoUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "location": {
+          "type": "object",
+          "description": "Geographic location and Kenya administrative hierarchy"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reporter": {
+          "type": "object",
+          "description": "Reporter metadata (redacted for anonymous/whistleblower reports)"
+        },
+        "affectedCount": {
+          "type": "integer"
+        },
+        "affectedUserIds": {
+          "type": "array"
+        },
+        "views": {
+          "type": "integer"
+        },
+        "authority": {
+          "type": "object",
+          "description": "Matched statutory authority metadata"
+        },
+        "complaintTextEn": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "complaintTextSw": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "aiAnalysis": {
+          "type": "object"
+        },
+        "timeline": {
+          "type": "array"
+        },
+        "comments": {
+          "type": "array"
+        },
+        "resolutionDetails": {
+          "type": "object"
+        },
+        "isFlaggedSpam": {
+          "type": "boolean"
+        },
+        "sensitivityLevel": {
+          "type": "string",
+          "enum": ["Standard", "Corruption_PublicWhistleblower"]
+        },
+        "isConfidential": {
+          "type": "boolean"
+        },
+        "confidentialTrackingCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "targetProtectionAgencies": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "referenceNumber",
+        "title",
+        "description",
+        "category",
+        "urgency",
+        "status",
+        "photos",
+        "location",
+        "createdAt",
+        "updatedAt",
+        "reporter",
+        "affectedCount",
+        "affectedUserIds",
+        "views",
+        "authority",
+        "complaintTextEn",
+        "complaintTextSw",
+        "aiAnalysis",
+        "timeline",
+        "comments",
+        "sensitivityLevel",
+        "isConfidential"
+      ]
+    },
+    "ConfidentialReport": {
+      "title": "ConfidentialReport",
+      "description": "A strictly non-public sensitive safety report stored separately and accessible only by exact secret tracking token or admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "confidentialTrackingCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referenceNumber": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "urgency": {
+          "type": "string",
+          "enum": ["Low", "Medium", "High", "Critical"]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Reported",
+            "Verified",
+            "Complaint Generated",
+            "Sent to Authority",
+            "Acknowledged",
+            "Assigned",
+            "In Progress",
+            "Resolved",
+            "Closed"
+          ]
+        },
+        "photos": {
+          "type": "array"
+        },
+        "location": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "authority": {
+          "type": "object"
+        },
+        "timeline": {
+          "type": "array"
+        },
+        "sensitivityLevel": {
+          "type": "string",
+          "enum": ["Confidential_NonPublic"]
+        },
+        "isConfidential": {
+          "type": "boolean"
+        },
+        "targetProtectionAgencies": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "confidentialTrackingCode",
+        "referenceNumber",
+        "title",
+        "description",
+        "category",
+        "urgency",
+        "status",
+        "photos",
+        "location",
+        "createdAt",
+        "updatedAt",
+        "authority",
+        "timeline",
+        "sensitivityLevel",
+        "isConfidential",
+        "targetProtectionAgencies"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator privilege document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/PublicReport" },
+      "description": "Public civic infrastructure and redacted whistleblower reports visible to everyone everywhere."
+    },
+    "/confidentialReports/{trackingCode}": {
+      "schema": { "$ref": "#/entities/ConfidentialReport" },
+      "description": "Non-public sensitive protection cases accessible only via exact secret tracking token or admin."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Verified platform administrator UID registry."
+    }
+  }
+}

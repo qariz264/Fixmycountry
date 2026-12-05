@@ -25,6 +25,8 @@ import {
 } from 'lucide-react';
 import { IssueReport, IssueCategory } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
+import { compressImageFile } from '../utils/imageUtils';
+import { lookupConfidentialReportInFirestore } from '../utils/firestoreReports';
 
 interface AnonymousPortalProps {
   reports: IssueReport[];
@@ -58,19 +60,18 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleDeviceFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleDeviceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    (Array.from(files) as File[]).forEach((file: File) => {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          setUploadedMedia(prev => [...prev, event.target!.result as string]);
-        }
-      };
-      reader.readAsDataURL(file as Blob);
-    });
+    for (const file of Array.from(files) as File[]) {
+      try {
+        const compressed = await compressImageFile(file);
+        setUploadedMedia((prev) => [...prev.slice(0, 3), compressed]);
+      } catch (err) {
+        console.warn('Skipping oversized attachment:', err);
+      }
+    }
 
     if (e.target) e.target.value = '';
   };
@@ -146,7 +147,7 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
     }
   };
 
-  // Lookup Code Handler
+  // Lookup Code Handler (queries Firestore across all devices, falls back to API)
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!lookupCode.trim()) return;
@@ -156,6 +157,12 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
     setLookupResult(null);
 
     try {
+      const firestoreMatch = await lookupConfidentialReportInFirestore(lookupCode.trim());
+      if (firestoreMatch) {
+        setLookupResult(firestoreMatch);
+        return;
+      }
+
       const res = await fetch('/api/reports/confidential-track', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -167,8 +174,8 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
       } else {
         setLookupError(data.error || 'No case found matching this code.');
       }
-    } catch (err) {
-      setLookupError('Failed to reach server. Please try again.');
+    } catch {
+      setLookupError('Failed to reach database. Please try again.');
     } finally {
       setLookupLoading(false);
     }

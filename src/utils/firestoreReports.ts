@@ -1,0 +1,683 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  AiAnalysisResult,
+  AuthorityInfo,
+  CommentEntry,
+  ComplaintStatus,
+  IssueReport,
+  LocationData,
+  ResolutionDetails,
+  SensitivityLevel,
+  TimelineEntry,
+  UrgencyLevel,
+  UserProfile
+} from '../types';
+import { filterActiveReports, getAuthorityForCategory } from './authorityMatcher';
+import { compressDataUrl, sanitizePhotosForFirestore } from './imageUtils';
+
+const SENSITIVE_NON_PUBLIC_CATEGORIES = [
+  'Sexual Assault & GBV',
+  'Child Abuse & Protection',
+  'Domestic Violence',
+  'Human Trafficking',
+  'Police Brutality & Extortion'
+];
+
+const CORRUPTION_CATEGORIES = [
+  'Corruption & Graft',
+  'Bribery & Kickbacks',
+  'Procurement Fraud',
+  'Land Grabbing'
+];
+
+const DEFAULT_REPORT_PHOTO =
+  'https://images.unsplash.com/photo-1541888946425-d0fbb186a5b3?auto=format&fit=crop&w=1000&q=80';
+const DEFAULT_RESOLUTION_PHOTO =
+  'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1000&q=80';
+
+function toIsoString(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof (val as { toDate?: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function clampStr(val: unknown, max: number, fallback = ''): string {
+  const s = typeof val === 'string' ? val : fallback;
+  return s.slice(0, max);
+}
+
+function sanitizeUrgency(val: unknown): UrgencyLevel {
+  if (val === 'Low' || val === 'Medium' || val === 'High' || val === 'Critical') {
+    return val;
+  }
+  return 'High';
+}
+
+function sanitizeLocation(loc: Partial<LocationData> | undefined): LocationData {
+  const lat = Number(loc?.latitude);
+  const lng = Number(loc?.longitude);
+  return {
+    latitude: Number.isFinite(lat) ? lat : 0,
+    longitude: Number.isFinite(lng) ? lng : 0,
+    county: clampStr(loc?.county, 100, 'Nairobi') || 'Nairobi',
+    constituency: clampStr(loc?.constituency, 120, ''),
+    ward: clampStr(loc?.ward, 120, ''),
+    town: clampStr(loc?.town, 150, 'General') || 'General',
+    address: clampStr(loc?.address, 300, '')
+  };
+}
+
+function sanitizeAuthority(authObj: AuthorityInfo): AuthorityInfo {
+  const level: AuthorityInfo['level'] =
+    authObj.level === 'County' || authObj.level === 'National' || authObj.level === 'Utility'
+      ? authObj.level
+      : 'National';
+  const clean: AuthorityInfo = {
+    id: clampStr(authObj.id, 100, 'auth-nat-01') || 'auth-nat-01',
+    name: clampStr(authObj.name, 200, 'Responsible Authority') || 'Responsible Authority',
+    department: clampStr(authObj.department, 250, 'Public Services'),
+    level,
+    email: clampStr(authObj.email, 200, 'info@fixmycountry.go.ke'),
+    phone: clampStr(authObj.phone, 100, '+254 20 000 0000')
+  };
+  if (typeof authObj.county === 'string' && authObj.county.trim()) {
+    clean.county = clampStr(authObj.county, 100);
+  }
+  if (typeof authObj.website === 'string' && authObj.website.trim()) {
+    clean.website = clampStr(authObj.website, 300);
+  }
+  if (typeof authObj.address === 'string' && authObj.address.trim()) {
+    clean.address = clampStr(authObj.address, 300);
+  }
+  if (typeof authObj.responseRatePercent === 'number' && Number.isFinite(authObj.responseRatePercent)) {
+    clean.responseRatePercent = authObj.responseRatePercent;
+  }
+  if (typeof authObj.avgResolutionDays === 'number' && Number.isFinite(authObj.avgResolutionDays)) {
+    clean.avgResolutionDays = authObj.avgResolutionDays;
+  }
+  if (typeof authObj.verified === 'boolean') {
+    clean.verified = authObj.verified;
+  }
+  return clean;
+}
+
+function sanitizeReporter(
+  reporter: IssueReport['reporter'] | undefined,
+  redact: boolean
+): IssueReport['reporter'] {
+  if (redact || reporter?.isAnonymous) {
+    return {
+      id: 'anon-whistleblower',
+      name: redact ? 'Anonymous Whistleblower' : clampStr(reporter?.name, 150, 'Anonymous Citizen') || 'Anonymous Citizen',
+      username: redact ? 'whistleblower_anon' : 'anonymous',
+      isAnonymous: true,
+      avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=200&q=80'
+    };
+  }
+  const clean: IssueReport['reporter'] = {
+    id: clampStr(reporter?.id, 128, `citizen-${Date.now()}`) || `citizen-${Date.now()}`,
+    name: clampStr(reporter?.name, 150, 'Citizen Reporter') || 'Citizen Reporter',
+    username: clampStr(reporter?.username, 100, 'citizen') || 'citizen',
+    isAnonymous: false
+  };
+  if (typeof reporter?.avatarUrl === 'string' && reporter.avatarUrl.trim() && reporter.avatarUrl.length <= 500) {
+    clean.avatarUrl = reporter.avatarUrl.trim();
+  }
+  return clean;
+}
+
+function sanitizeAiAnalysis(
+  ai: Partial<AiAnalysisResult> | undefined,
+  category: string,
+  urgency: UrgencyLevel,
+  town: string,
+  isConfidential: boolean
+): AiAnalysisResult {
+  const clean: AiAnalysisResult = {
+    confidenceScore: typeof ai?.confidenceScore === 'number' && Number.isFinite(ai.confidenceScore) ? ai.confidenceScore : 0.95,
+    detectedIssue: clampStr(ai?.detectedIssue, 300, `${category} reported in ${town}`) || `${category} issue`,
+    severityRating: typeof ai?.severityRating === 'number' && Number.isFinite(ai.severityRating) ? ai.severityRating : isConfidential ? 10 : 7,
+    urgencyRecommended: sanitizeUrgency(ai?.urgencyRecommended || urgency),
+    isDuplicateNearby: Boolean(ai?.isDuplicateNearby),
+    moderationPassed: ai?.moderationPassed !== false,
+    detectedObjects: Array.isArray(ai?.detectedObjects)
+      ? ai.detectedObjects.filter((x): x is string => typeof x === 'string').slice(0, 20)
+      : [category],
+    suggestedCategory: (clampStr(ai?.suggestedCategory, 100, category) || category) as IssueReport['category'],
+    summary: clampStr(
+      ai?.summary,
+      1000,
+      isConfidential
+        ? 'Sensitive confidential report encrypted and dispatched directly to specialized protection desks.'
+        : 'Civic issue verified for public transparency and statutory authority routing.'
+    )
+  };
+  if (typeof ai?.duplicateRefNumber === 'string' && ai.duplicateRefNumber.trim()) {
+    clean.duplicateRefNumber = clampStr(ai.duplicateRefNumber, 64);
+  }
+  return clean;
+}
+
+function mapDocToIssueReport(raw: Record<string, any>, docId: string): IssueReport {
+  const createdAt = toIsoString(raw.createdAt);
+  const updatedAt = toIsoString(raw.updatedAt);
+  const location = sanitizeLocation(raw.location);
+  const category = raw.category || 'Other';
+
+  const isCorruption =
+    raw.sensitivityLevel === 'Corruption_PublicWhistleblower' ||
+    CORRUPTION_CATEGORIES.includes(category);
+
+  const reporter = isCorruption || raw.reporter?.isAnonymous
+    ? {
+        id: 'anon-whistleblower',
+        name: raw.reporter?.name || 'Anonymous Whistleblower',
+        username: raw.reporter?.username || 'whistleblower_anon',
+        isAnonymous: true,
+        avatarUrl: raw.reporter?.avatarUrl
+      }
+    : raw.reporter || {
+        id: 'citizen',
+        name: 'Citizen Reporter',
+        username: 'citizen',
+        isAnonymous: false
+      };
+
+  const matchedAuthority =
+    raw.authority && raw.authority.name && raw.authority.id
+      ? raw.authority
+      : getAuthorityForCategory(category, location.county, {
+          title: raw.title,
+          description: raw.description,
+          locationText: `${location.town} ${location.address} ${location.ward} ${location.constituency}`
+        });
+
+  return {
+    id: raw.id || docId,
+    referenceNumber: raw.referenceNumber || docId,
+    title: raw.title || `${category} Issue`,
+    description: raw.description || '',
+    category,
+    urgency: sanitizeUrgency(raw.urgency),
+    status: raw.status || 'Reported',
+    photos: Array.isArray(raw.photos) && raw.photos.length > 0 ? raw.photos : [DEFAULT_REPORT_PHOTO],
+    videoUrl: raw.videoUrl,
+    location,
+    createdAt,
+    updatedAt,
+    reporter,
+    affectedCount: typeof raw.affectedCount === 'number' ? raw.affectedCount : 1,
+    affectedUserIds: Array.isArray(raw.affectedUserIds) ? raw.affectedUserIds : [],
+    views: typeof raw.views === 'number' ? raw.views : 1,
+    authority: matchedAuthority,
+    complaintTextEn: raw.complaintTextEn || '',
+    complaintTextSw: raw.complaintTextSw || '',
+    aiAnalysis: raw.aiAnalysis || sanitizeAiAnalysis(undefined, category, sanitizeUrgency(raw.urgency), location.town, false),
+    timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
+    comments: Array.isArray(raw.comments) ? raw.comments : [],
+    resolutionDetails: raw.resolutionDetails,
+    isFlaggedSpam: raw.isFlaggedSpam,
+    sensitivityLevel: raw.sensitivityLevel,
+    isConfidential: Boolean(raw.isConfidential),
+    confidentialTrackingCode: raw.confidentialTrackingCode,
+    targetProtectionAgencies: raw.targetProtectionAgencies
+  };
+}
+
+/**
+ * Real-time subscription to ALL public civic reports across all users & devices.
+ */
+export function subscribeToPublicReports(
+  onReports: (reports: IssueReport[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const reportsPath = 'reports';
+  const q = query(
+    collection(db, reportsPath),
+    where('isConfidential', '==', false),
+    limit(200)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const loaded = snapshot.docs.map((d) => mapDocToIssueReport(d.data(), d.id));
+      const active = filterActiveReports(loaded) as IssueReport[];
+      active.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      onReports(active);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, reportsPath);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) {
+          onError(wrapped);
+        }
+      }
+    }
+  );
+}
+
+/**
+ * Create a new public or confidential report in Firestore so it is immediately
+ * persisted and visible everywhere.
+ */
+export async function createReportInFirestore(
+  reportData: Partial<IssueReport>,
+  currentUser?: UserProfile | null
+): Promise<IssueReport> {
+  const nowIso = new Date().toISOString();
+  const suffix = Math.random().toString(36).slice(2, 6);
+  const reportId = `rep-${Date.now()}-${suffix}`;
+  const location = sanitizeLocation(reportData.location);
+  const countyCode = location.county.substring(0, 3).toUpperCase().replace(/[^A-Z]/g, 'K') || 'KEN';
+  const refNum = `FMC-${new Date().getFullYear()}-${countyCode}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const trackingCode = `CONF-${Math.floor(100000 + Math.random() * 900000)}`;
+
+  const category = (reportData.category || 'Other') as IssueReport['category'];
+  const isSensitiveConfidential =
+    SENSITIVE_NON_PUBLIC_CATEGORIES.includes(category) ||
+    reportData.sensitivityLevel === 'Confidential_NonPublic';
+  const isCorruptionWhistleblower =
+    !isSensitiveConfidential &&
+    (CORRUPTION_CATEGORIES.includes(category) ||
+      reportData.sensitivityLevel === 'Corruption_PublicWhistleblower');
+
+  const sensitivityLevel: SensitivityLevel = isSensitiveConfidential
+    ? 'Confidential_NonPublic'
+    : isCorruptionWhistleblower
+      ? 'Corruption_PublicWhistleblower'
+      : 'Standard';
+  const isConfidential = isSensitiveConfidential;
+
+  const targetAgencies = isSensitiveConfidential
+    ? ['DCI Gender & Child Protection Desk', 'Childline Kenya 116', 'National Gender Commission', 'FIDA Kenya']
+    : isCorruptionWhistleblower
+      ? ['Ethics and Anti-Corruption Commission (EACC)', 'Directorate of Criminal Investigations (DCI)', 'Office of the Auditor General']
+      : ['County & National Authorities'];
+
+  const matchedAuthority =
+    reportData.authority && reportData.authority.name && reportData.authority.id
+      ? reportData.authority
+      : getAuthorityForCategory(category, location.county, {
+          locationText: `${location.town} ${location.address} ${location.ward} ${location.constituency}`,
+          title: reportData.title,
+          description: reportData.description,
+          town: location.town,
+          address: location.address,
+          ward: location.ward
+        });
+
+  const cleanAuthority = sanitizeAuthority(matchedAuthority);
+  const urgency = sanitizeUrgency(reportData.urgency || (isSensitiveConfidential ? 'Critical' : 'High'));
+  const cleanPhotos = await sanitizePhotosForFirestore(
+    reportData.photos && reportData.photos.length > 0 ? reportData.photos : [DEFAULT_REPORT_PHOTO]
+  );
+  const title = clampStr(
+    reportData.title,
+    300,
+    `${category} reported in ${location.town || location.county}`
+  ) || `${category} Issue`;
+  const description = clampStr(reportData.description, 5000, 'Public infrastructure issue reported by citizen.');
+
+  const reporterSource =
+    reportData.reporter ||
+    (currentUser
+      ? {
+          id: currentUser.id,
+          name: currentUser.name,
+          username: currentUser.username,
+          avatarUrl: currentUser.avatarUrl,
+          isAnonymous: false
+        }
+      : undefined);
+
+  const cleanReporter = sanitizeReporter(
+    reporterSource,
+    isCorruptionWhistleblower || isSensitiveConfidential
+  );
+
+  const initialTimeline: TimelineEntry[] = [
+    {
+      id: `t-${Date.now()}-1`,
+      status: 'Reported',
+      timestamp: nowIso,
+      actor: cleanReporter.isAnonymous ? 'Anonymous Citizen' : cleanReporter.name,
+      note: isSensitiveConfidential
+        ? 'Confidential report filed. Details encrypted and hidden from public feed.'
+        : isCorruptionWhistleblower
+          ? 'Corruption whistleblower case published on public board with reporter identity redacted.'
+          : 'Civic report logged on FixMyCountry Kenya registry.'
+    },
+    {
+      id: `t-${Date.now()}-2`,
+      status: 'Sent to Authority',
+      timestamp: nowIso,
+      actor: 'FixMyCountry Routing Engine',
+      note: `Case routed to ${cleanAuthority.name}.`
+    }
+  ];
+
+  const status: ComplaintStatus = isSensitiveConfidential ? 'Sent to Authority' : 'Sent to Authority';
+
+  if (isConfidential) {
+    const confidentialPayload: Record<string, any> = {
+      id: reportId,
+      confidentialTrackingCode: trackingCode,
+      referenceNumber: refNum,
+      title,
+      description,
+      category: clampStr(category, 100),
+      urgency,
+      status,
+      photos: cleanPhotos,
+      location,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      authority: cleanAuthority,
+      timeline: initialTimeline,
+      sensitivityLevel: 'Confidential_NonPublic',
+      isConfidential: true,
+      targetProtectionAgencies: targetAgencies
+    };
+    if (typeof reportData.videoUrl === 'string' && reportData.videoUrl.trim()) {
+      confidentialPayload.videoUrl = clampStr(reportData.videoUrl.trim(), 1000);
+    }
+
+    const path = `confidentialReports/${trackingCode}`;
+    try {
+      await setDoc(doc(db, 'confidentialReports', trackingCode), confidentialPayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+
+    return {
+      ...(confidentialPayload as any),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      reporter: cleanReporter,
+      affectedCount: 1,
+      affectedUserIds: [],
+      views: 1,
+      complaintTextEn: '',
+      complaintTextSw: '',
+      aiAnalysis: sanitizeAiAnalysis(reportData.aiAnalysis, category, urgency, location.town, true),
+      comments: []
+    };
+  }
+
+  const complaintTextEn = clampStr(
+    reportData.complaintTextEn,
+    10000,
+    `OFFICIAL CIVIC COMPLAINT\nRef: ${refNum}\nAuthority: ${cleanAuthority.name}\nCategory: ${category}\nLocation: ${location.town}, ${location.county}\nDescription: ${description}`
+  );
+  const complaintTextSw = clampStr(
+    reportData.complaintTextSw,
+    10000,
+    `LALAMIKO RASMI LA URAIA\nKumb: ${refNum}\nMamlaka: ${cleanAuthority.name}\nAina: ${category}\nMahali: ${location.town}, ${location.county}\nMaelezo: ${description}`
+  );
+
+  const affectedUserIds = cleanReporter.id && !cleanReporter.isAnonymous ? [cleanReporter.id] : [];
+
+  const publicPayload: Record<string, any> = {
+    id: reportId,
+    referenceNumber: refNum,
+    title,
+    description,
+    category: clampStr(category, 100),
+    urgency,
+    status,
+    photos: cleanPhotos,
+    location,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    reporter: cleanReporter,
+    affectedCount: 1,
+    affectedUserIds,
+    views: 1,
+    authority: cleanAuthority,
+    complaintTextEn,
+    complaintTextSw,
+    aiAnalysis: sanitizeAiAnalysis(reportData.aiAnalysis, category, urgency, location.town, false),
+    timeline: initialTimeline,
+    comments: [],
+    sensitivityLevel,
+    isConfidential: false,
+    targetProtectionAgencies: targetAgencies
+  };
+
+  if (typeof reportData.videoUrl === 'string' && reportData.videoUrl.trim()) {
+    publicPayload.videoUrl = clampStr(reportData.videoUrl.trim(), 1000);
+  }
+  if (isCorruptionWhistleblower) {
+    publicPayload.confidentialTrackingCode = trackingCode;
+  }
+
+  const path = `reports/${reportId}`;
+  try {
+    await setDoc(doc(db, 'reports', reportId), publicPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    ...(publicPayload as any),
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
+export async function toggleAffectedInFirestore(
+  report: IssueReport,
+  actorId: string
+): Promise<{ affectedCount: number; affectedUserIds: string[] }> {
+  const existingIds = Array.isArray(report.affectedUserIds) ? [...report.affectedUserIds] : [];
+  const idx = existingIds.indexOf(actorId);
+  let nextCount = report.affectedCount || 0;
+
+  if (idx >= 0) {
+    existingIds.splice(idx, 1);
+    nextCount = Math.max(0, nextCount - 1);
+  } else {
+    existingIds.push(actorId);
+    nextCount += 1;
+  }
+
+  const boundedIds = existingIds.slice(0, 5000);
+  const path = `reports/${report.id}`;
+  try {
+    await updateDoc(doc(db, 'reports', report.id), {
+      affectedCount: nextCount,
+      affectedUserIds: boundedIds,
+      updatedAt: serverTimestamp()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+  return { affectedCount: nextCount, affectedUserIds: boundedIds };
+}
+
+export async function addCommentInFirestore(
+  report: IssueReport,
+  comment: CommentEntry
+): Promise<CommentEntry[]> {
+  const cleanComment: CommentEntry = {
+    id: clampStr(comment.id, 100, `c-${Date.now()}`),
+    authorName: clampStr(comment.authorName, 150, 'Concerned Citizen'),
+    authorUsername: clampStr(comment.authorUsername, 100, 'citizen'),
+    content: clampStr(comment.content, 1000, ''),
+    timestamp: comment.timestamp || new Date().toISOString(),
+    likes: typeof comment.likes === 'number' ? comment.likes : 0,
+    likedBy: Array.isArray(comment.likedBy) ? comment.likedBy : []
+  };
+  const nextComments = [...(report.comments || []), cleanComment].slice(-200);
+  const path = `reports/${report.id}`;
+  try {
+    await updateDoc(doc(db, 'reports', report.id), {
+      comments: nextComments,
+      updatedAt: serverTimestamp()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+  return nextComments;
+}
+
+export async function resolveReportInFirestore(
+  report: IssueReport,
+  note: string,
+  photoUrl: string,
+  actor = 'Original Reporter'
+): Promise<{ resolutionDetails: ResolutionDetails; timeline: TimelineEntry[] }> {
+  let cleanPhoto = photoUrl || report.photos?.[0] || DEFAULT_RESOLUTION_PHOTO;
+  if (cleanPhoto.startsWith('data:image') && cleanPhoto.length > 320_000) {
+    cleanPhoto = await compressDataUrl(cleanPhoto, 800, 0.55);
+  }
+  if (cleanPhoto.length > 345_000) {
+    cleanPhoto = DEFAULT_RESOLUTION_PHOTO;
+  }
+
+  const nowIso = new Date().toISOString();
+  const resolutionDetails: ResolutionDetails = {
+    resolvedAt: nowIso,
+    resolverNote: clampStr(note, 2000, 'Issue confirmed resolved by citizens.'),
+    resolutionPhotoUrl: cleanPhoto,
+    communityDisputed: false
+  };
+
+  const nextTimeline: TimelineEntry[] = [
+    ...(report.timeline || []),
+    {
+      id: `t-${Date.now()}`,
+      status: 'Resolved' as ComplaintStatus,
+      timestamp: nowIso,
+      actor,
+      note: resolutionDetails.resolverNote
+    }
+  ].slice(-50);
+
+  const path = `reports/${report.id}`;
+  try {
+    await updateDoc(doc(db, 'reports', report.id), {
+      status: 'Resolved',
+      resolutionDetails,
+      timeline: nextTimeline,
+      updatedAt: serverTimestamp()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  return { resolutionDetails, timeline: nextTimeline };
+}
+
+export async function updateReportStatusInFirestore(
+  report: IssueReport,
+  newStatus: ComplaintStatus,
+  note?: string,
+  resolutionPhotoUrl?: string
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const nextTimeline: TimelineEntry[] = [
+    ...(report.timeline || []),
+    {
+      id: `t-${Date.now()}`,
+      status: newStatus,
+      timestamp: nowIso,
+      actor: 'Administrator / Authority Official',
+      note: clampStr(note, 500, `Status updated to ${newStatus}.`)
+    }
+  ].slice(-50);
+
+  const updatePayload: Record<string, any> = {
+    status: newStatus,
+    timeline: nextTimeline,
+    updatedAt: serverTimestamp()
+  };
+
+  if (newStatus === 'Resolved') {
+    let cleanPhoto = resolutionPhotoUrl || report.photos?.[0] || DEFAULT_RESOLUTION_PHOTO;
+    if (cleanPhoto.startsWith('data:image') && cleanPhoto.length > 320_000) {
+      cleanPhoto = await compressDataUrl(cleanPhoto, 800, 0.55);
+    }
+    if (cleanPhoto.length > 345_000) {
+      cleanPhoto = DEFAULT_RESOLUTION_PHOTO;
+    }
+    updatePayload.resolutionDetails = {
+      resolvedAt: nowIso,
+      resolverNote: clampStr(note, 2000, 'Issue resolved and verified with evidence by authority.'),
+      resolutionPhotoUrl: cleanPhoto,
+      communityDisputed: false
+    };
+  }
+
+  const path = `reports/${report.id}`;
+  try {
+    await updateDoc(doc(db, 'reports', report.id), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteReportInFirestore(reportId: string): Promise<void> {
+  const path = `reports/${reportId}`;
+  try {
+    await deleteDoc(doc(db, 'reports', reportId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function lookupConfidentialReportInFirestore(
+  trackingCode: string
+): Promise<Record<string, any> | null> {
+  const cleanCode = trackingCode.trim().toUpperCase();
+  if (!/^[A-Z0-9_\-]+$/.test(cleanCode)) return null;
+
+  try {
+    const snap = await getDoc(doc(db, 'confidentialReports', cleanCode));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      found: true,
+      confidentialTrackingCode: data.confidentialTrackingCode || cleanCode,
+      referenceNumber: data.referenceNumber,
+      category: data.category,
+      status: data.status,
+      urgency: data.urgency,
+      createdAt: toIsoString(data.createdAt),
+      targetProtectionAgencies: data.targetProtectionAgencies || [
+        'DCI Gender & Protection Desk',
+        'Childline Kenya 116',
+        'IPOA Special Oversight'
+      ],
+      timeline: Array.isArray(data.timeline) ? data.timeline : [],
+      statusNote:
+        data.timeline?.[data.timeline.length - 1]?.note ||
+        'Case securely assigned to special agency officers.'
+    };
+  } catch {
+    // Non-existent document triggers permission-denied under resource != null rule; treat as not found
+    return null;
+  }
+}

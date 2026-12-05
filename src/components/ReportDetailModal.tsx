@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { IssueReport } from '../types';
 import { downloadComplaintPdf } from '../lib/pdfGenerator';
+import { compressImageFile } from '../utils/imageUtils';
 
 interface ReportDetailModalProps {
   report: IssueReport | null;
@@ -56,16 +57,16 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
   );
   const [isCustomUpload, setIsCustomUpload] = useState(false);
 
-  const handleDeviceImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleDeviceImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const result = reader.result as string;
-        setResolutionPhotoUrl(result);
+      try {
+        const compressed = await compressImageFile(file);
+        setResolutionPhotoUrl(compressed);
         setIsCustomUpload(true);
-      };
-      reader.readAsDataURL(file);
+      } catch {
+        // Ignore oversized non-image
+      }
     }
   };
 

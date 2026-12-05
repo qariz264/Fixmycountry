@@ -48,7 +48,8 @@ export const PublicFeed: React.FC<PublicFeedProps> = ({
   const categoriesList: IssueCategory[] = [
     'Pothole', 'Flooding', 'Water Leak', 'Sewage', 'Broken Streetlight',
     'Illegal Dumping', 'Garbage', 'Broken Traffic Lights', 'Public Hospital',
-    'Public School', 'Environment', 'Roads', 'Electricity', 'Public Safety', 'Other'
+    'Public School', 'Environment', 'Roads', 'Electricity', 'Public Safety',
+    'Corruption & Graft', 'Bribery & Kickbacks', 'Procurement Fraud', 'Land Grabbing', 'Other'
   ];
 
   const statusesList: ComplaintStatus[] = [

@@ -1,0 +1,298 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVES ====================
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          request.auth.token.email == 'stephenkariuki955@gmail.com' &&
+          request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidUrgency(urgency) {
+      return urgency in ['Low', 'Medium', 'High', 'Critical'];
+    }
+
+    function isValidStatus(status) {
+      return status in [
+        'Reported',
+        'Verified',
+        'Complaint Generated',
+        'Sent to Authority',
+        'Acknowledged',
+        'Assigned',
+        'In Progress',
+        'Resolved',
+        'Closed'
+      ];
+    }
+
+    function isValidLocation(loc) {
+      return loc is map &&
+        loc.keys().hasAll(['latitude', 'longitude', 'county', 'constituency', 'ward', 'town', 'address']) &&
+        loc.keys().hasOnly(['latitude', 'longitude', 'county', 'constituency', 'ward', 'town', 'address']) &&
+        (loc.latitude is int || loc.latitude is float) &&
+        (loc.longitude is int || loc.longitude is float) &&
+        loc.county is string && loc.county.size() <= 100 &&
+        loc.constituency is string && loc.constituency.size() <= 120 &&
+        loc.ward is string && loc.ward.size() <= 120 &&
+        loc.town is string && loc.town.size() <= 150 &&
+        loc.address is string && loc.address.size() <= 300;
+    }
+
+    function isValidAuthority(authObj) {
+      return authObj is map &&
+        authObj.keys().hasAll(['id', 'name', 'department', 'level', 'email', 'phone']) &&
+        authObj.keys().hasOnly([
+          'id', 'name', 'department', 'county', 'level', 'email', 'phone',
+          'website', 'address', 'responseRatePercent', 'avgResolutionDays', 'verified'
+        ]) &&
+        authObj.id is string && authObj.id.size() >= 1 && authObj.id.size() <= 100 &&
+        authObj.name is string && authObj.name.size() >= 1 && authObj.name.size() <= 200 &&
+        authObj.department is string && authObj.department.size() <= 250 &&
+        authObj.level in ['County', 'National', 'Utility'] &&
+        authObj.email is string && authObj.email.size() <= 200 &&
+        authObj.phone is string && authObj.phone.size() <= 100 &&
+        (!('county' in authObj) || (authObj.county is string && authObj.county.size() <= 100)) &&
+        (!('website' in authObj) || (authObj.website is string && authObj.website.size() <= 300)) &&
+        (!('address' in authObj) || (authObj.address is string && authObj.address.size() <= 300)) &&
+        (!('responseRatePercent' in authObj) || (authObj.responseRatePercent is int || authObj.responseRatePercent is float)) &&
+        (!('avgResolutionDays' in authObj) || (authObj.avgResolutionDays is int || authObj.avgResolutionDays is float)) &&
+        (!('verified' in authObj) || authObj.verified is bool);
+    }
+
+    function isValidReporter(rep) {
+      return rep is map &&
+        rep.keys().hasAll(['id', 'name', 'username', 'isAnonymous']) &&
+        rep.keys().hasOnly(['id', 'name', 'username', 'isAnonymous', 'avatarUrl']) &&
+        rep.id is string && rep.id.size() >= 1 && rep.id.size() <= 128 &&
+        rep.name is string && rep.name.size() >= 1 && rep.name.size() <= 150 &&
+        rep.username is string && rep.username.size() >= 1 && rep.username.size() <= 100 &&
+        rep.isAnonymous is bool &&
+        (!('avatarUrl' in rep) || (rep.avatarUrl is string && rep.avatarUrl.size() <= 500));
+    }
+
+    function isValidAiAnalysis(ai) {
+      return ai is map &&
+        ai.keys().hasAll([
+          'confidenceScore', 'detectedIssue', 'severityRating', 'urgencyRecommended',
+          'isDuplicateNearby', 'moderationPassed', 'detectedObjects', 'suggestedCategory', 'summary'
+        ]) &&
+        ai.keys().hasOnly([
+          'confidenceScore', 'detectedIssue', 'severityRating', 'urgencyRecommended',
+          'isDuplicateNearby', 'duplicateRefNumber', 'moderationPassed', 'detectedObjects',
+          'suggestedCategory', 'summary'
+        ]) &&
+        (ai.confidenceScore is int || ai.confidenceScore is float) &&
+        ai.detectedIssue is string && ai.detectedIssue.size() <= 300 &&
+        (ai.severityRating is int || ai.severityRating is float) &&
+        isValidUrgency(ai.urgencyRecommended) &&
+        ai.isDuplicateNearby is bool &&
+        (!('duplicateRefNumber' in ai) || (ai.duplicateRefNumber is string && ai.duplicateRefNumber.size() <= 64)) &&
+        ai.moderationPassed is bool &&
+        ai.detectedObjects is list && ai.detectedObjects.size() <= 20 &&
+        ai.suggestedCategory is string && ai.suggestedCategory.size() <= 100 &&
+        ai.summary is string && ai.summary.size() <= 1000;
+    }
+
+    function isValidResolutionDetails(res) {
+      return res is map &&
+        res.keys().hasAll(['resolvedAt', 'resolverNote', 'resolutionPhotoUrl']) &&
+        res.keys().hasOnly(['resolvedAt', 'resolverNote', 'resolutionPhotoUrl', 'communityDisputed']) &&
+        res.resolvedAt is string && res.resolvedAt.size() <= 64 &&
+        res.resolverNote is string && res.resolverNote.size() <= 2000 &&
+        res.resolutionPhotoUrl is string && res.resolutionPhotoUrl.size() <= 350000 &&
+        (!('communityDisputed' in res) || res.communityDisputed is bool);
+    }
+
+    function isValidPublicReport(data, reportId) {
+      return data.keys().hasAll([
+        'id', 'referenceNumber', 'title', 'description', 'category', 'urgency', 'status',
+        'photos', 'location', 'createdAt', 'updatedAt', 'reporter', 'affectedCount',
+        'affectedUserIds', 'views', 'authority', 'complaintTextEn', 'complaintTextSw',
+        'aiAnalysis', 'timeline', 'comments', 'sensitivityLevel', 'isConfidential'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'referenceNumber', 'title', 'description', 'category', 'urgency', 'status',
+        'photos', 'videoUrl', 'location', 'createdAt', 'updatedAt', 'reporter',
+        'affectedCount', 'affectedUserIds', 'views', 'authority', 'complaintTextEn',
+        'complaintTextSw', 'aiAnalysis', 'timeline', 'comments', 'resolutionDetails',
+        'isFlaggedSpam', 'sensitivityLevel', 'isConfidential', 'confidentialTrackingCode',
+        'targetProtectionAgencies'
+      ]) &&
+      data.id == reportId &&
+      data.referenceNumber is string && data.referenceNumber.size() >= 5 && data.referenceNumber.size() <= 64 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+      data.description is string && data.description.size() <= 5000 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+      isValidUrgency(data.urgency) &&
+      isValidStatus(data.status) &&
+      data.photos is list && data.photos.size() <= 4 &&
+      (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 350000)) &&
+      (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 1000)) &&
+      isValidLocation(data.location) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp &&
+      isValidReporter(data.reporter) &&
+      data.affectedCount is int && data.affectedCount >= 0 &&
+      data.affectedUserIds is list && data.affectedUserIds.size() <= 5000 &&
+      (data.affectedUserIds.size() == 0 || data.affectedUserIds[0] is string) &&
+      data.views is int && data.views >= 0 &&
+      isValidAuthority(data.authority) &&
+      data.complaintTextEn is string && data.complaintTextEn.size() <= 10000 &&
+      data.complaintTextSw is string && data.complaintTextSw.size() <= 10000 &&
+      isValidAiAnalysis(data.aiAnalysis) &&
+      data.timeline is list && data.timeline.size() >= 1 && data.timeline.size() <= 50 &&
+      data.timeline[0] is map &&
+      data.comments is list && data.comments.size() <= 200 &&
+      (data.comments.size() == 0 || data.comments[0] is map) &&
+      (!('resolutionDetails' in data) || isValidResolutionDetails(data.resolutionDetails)) &&
+      (!('isFlaggedSpam' in data) || data.isFlaggedSpam is bool) &&
+      data.sensitivityLevel in ['Standard', 'Corruption_PublicWhistleblower'] &&
+      data.isConfidential == false &&
+      (!('confidentialTrackingCode' in data) || (data.confidentialTrackingCode is string && data.confidentialTrackingCode.size() <= 64)) &&
+      (!('targetProtectionAgencies' in data) || (data.targetProtectionAgencies is list && data.targetProtectionAgencies.size() <= 10));
+    }
+
+    function isValidConfidentialReport(data, trackingCode) {
+      return data.keys().hasAll([
+        'id', 'confidentialTrackingCode', 'referenceNumber', 'title', 'description',
+        'category', 'urgency', 'status', 'photos', 'location', 'createdAt', 'updatedAt',
+        'authority', 'timeline', 'sensitivityLevel', 'isConfidential', 'targetProtectionAgencies'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'confidentialTrackingCode', 'referenceNumber', 'title', 'description',
+        'category', 'urgency', 'status', 'photos', 'videoUrl', 'location', 'createdAt',
+        'updatedAt', 'authority', 'timeline', 'sensitivityLevel', 'isConfidential',
+        'targetProtectionAgencies'
+      ]) &&
+      isValidId(data.id) &&
+      data.confidentialTrackingCode == trackingCode &&
+      data.referenceNumber is string && data.referenceNumber.size() >= 5 && data.referenceNumber.size() <= 64 &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+      data.description is string && data.description.size() <= 5000 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+      isValidUrgency(data.urgency) &&
+      isValidStatus(data.status) &&
+      data.photos is list && data.photos.size() <= 4 &&
+      (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 350000)) &&
+      (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 1000)) &&
+      isValidLocation(data.location) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp &&
+      isValidAuthority(data.authority) &&
+      data.timeline is list && data.timeline.size() >= 1 && data.timeline.size() <= 50 &&
+      data.timeline[0] is map &&
+      data.sensitivityLevel == 'Confidential_NonPublic' &&
+      data.isConfidential == true &&
+      data.targetProtectionAgencies is list && data.targetProtectionAgencies.size() >= 1 &&
+      data.targetProtectionAgencies.size() <= 10 &&
+      data.targetProtectionAgencies[0] is string;
+    }
+
+    // ==================== COLLECTIONS ====================
+
+    // Public civic & redacted whistleblower reports: readable and creatable globally so every submitted case is visible everywhere
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && resource != null && existing().isConfidential == false;
+      allow list: if existing().isConfidential == false;
+
+      allow create: if isValidId(reportId) &&
+        isValidPublicReport(incoming(), reportId) &&
+        incoming().status in ['Reported', 'Sent to Authority'] &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(reportId) &&
+        isValidPublicReport(incoming(), reportId) &&
+        incoming().id == existing().id &&
+        incoming().referenceNumber == existing().referenceNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().isConfidential == false && (
+          isAdmin() || (
+            existing().status != 'Closed' && (
+              // Action 1: Upvote / Toggle "I'm Affected Too"
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['affectedCount', 'affectedUserIds', 'updatedAt']) &&
+                incoming().affectedCount <= existing().affectedCount + 1
+              ) ||
+              // Action 2: Increment view counter
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['views', 'updatedAt']) &&
+                incoming().views == existing().views + 1
+              ) ||
+              // Action 3: Add community comment
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['comments', 'updatedAt']) &&
+                incoming().comments.size() == existing().comments.size() + 1
+              ) ||
+              // Action 4: Citizen / Reporter mark issue resolved with proof
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionDetails', 'timeline', 'updatedAt']) &&
+                incoming().status == 'Resolved' &&
+                'resolutionDetails' in incoming() &&
+                incoming().timeline.size() == existing().timeline.size() + 1
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // Strictly non-public confidential protection cases: never listable, accessible only by exact secret tracking token or admin
+    match /confidentialReports/{trackingCode} {
+      allow get: if isValidId(trackingCode) && ((resource != null && existing().isConfidential == true) || isAdmin());
+      allow list: if false;
+
+      allow create: if isValidId(trackingCode) &&
+        isValidConfidentialReport(incoming(), trackingCode) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(trackingCode) &&
+        isAdmin() &&
+        isValidConfidentialReport(incoming(), trackingCode) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(trackingCode) && isAdmin();
+    }
+
+    // Admin UID lookup documents
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+  }
+}

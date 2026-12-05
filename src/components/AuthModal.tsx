@@ -28,6 +28,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [county, setCounty] = useState('Nairobi');
   const [verificationCodeInput, setVerificationCodeInput] = useState('');
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState('');
+  const [verificationToken, setVerificationToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [resendingCode, setResendingCode] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -48,7 +49,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const res = await fetch('/api/auth/verify-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail, code: codeToVerify })
+        body: JSON.stringify({
+          email: targetEmail,
+          code: codeToVerify,
+          verificationToken: verificationToken || undefined
+        })
       });
 
       const data = await res.json();
@@ -95,11 +100,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const res = await fetch('/api/auth/resend-verification', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail })
+        body: JSON.stringify({ email: targetEmail, fullName, county })
       });
       const data = await res.json();
       if (!res.ok || data.error) {
         throw new Error(data.error || (isSw ? 'Imeshindwa kutuma msimbo tena.' : 'Failed to resend code.'));
+      }
+      if (data.verificationToken) {
+        setVerificationToken(data.verificationToken);
       }
       setSuccessMessage(data.message || (isSw ? 'Msimbo mpya wa uhakiki umetumwa kwa barua pepe yako.' : `A new verification code has been dispatched to ${targetEmail}.`));
     } catch (err: any) {
@@ -159,6 +167,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         if (data.requiresVerification) {
           setPendingVerificationEmail(email);
+          if (data.verificationToken) {
+            setVerificationToken(data.verificationToken);
+          }
           setMode('verify_email');
           setSuccessMessage(
             data.message || (isSw 
@@ -182,6 +193,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         if (!res.ok || data.error) {
           if (data.requiresVerification) {
             setPendingVerificationEmail(data.email || email);
+            if (data.verificationToken) {
+              setVerificationToken(data.verificationToken);
+            }
             setMode('verify_email');
             setErrorMessage(data.error || (isSw ? 'Anwani yako ya barua pepe inahitaji uhakiki wa msimbo kwanza.' : 'Your email address requires verification before logging in.'));
             setLoading(false);
