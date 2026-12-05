@@ -23,7 +23,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isAdmin() {
@@ -130,7 +130,7 @@ service cloud.firestore {
         res.keys().hasOnly(['resolvedAt', 'resolverNote', 'resolutionPhotoUrl', 'communityDisputed']) &&
         res.resolvedAt is string && res.resolvedAt.size() <= 64 &&
         res.resolverNote is string && res.resolverNote.size() <= 2000 &&
-        res.resolutionPhotoUrl is string && res.resolutionPhotoUrl.size() <= 350000 &&
+        res.resolutionPhotoUrl is string && res.resolutionPhotoUrl.size() <= 500000 &&
         (!('communityDisputed' in res) || res.communityDisputed is bool);
     }
 
@@ -157,7 +157,7 @@ service cloud.firestore {
       isValidUrgency(data.urgency) &&
       isValidStatus(data.status) &&
       data.photos is list && data.photos.size() <= 4 &&
-      (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 350000)) &&
+      (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 500000)) &&
       (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 1000)) &&
       isValidLocation(data.location) &&
       data.createdAt is timestamp &&
@@ -204,7 +204,7 @@ service cloud.firestore {
       isValidUrgency(data.urgency) &&
       isValidStatus(data.status) &&
       data.photos is list && data.photos.size() <= 4 &&
-      (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 350000)) &&
+      (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 500000)) &&
       (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 1000)) &&
       isValidLocation(data.location) &&
       data.createdAt is timestamp &&

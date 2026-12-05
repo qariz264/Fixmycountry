@@ -64,14 +64,23 @@ export async function compressDataUrl(
 export async function sanitizePhotosForFirestore(photos: string[]): Promise<string[]> {
   const limited = (photos || []).filter((p) => typeof p === 'string' && p.trim().length > 0).slice(0, 4);
   const processed: string[] = [];
+  let totalBytes = 0;
+  const MAX_SINGLE = 300_000;
+  const MAX_TOTAL = 700_000;
+
   for (const item of limited) {
+    let candidate = item;
     if (item.startsWith('data:image')) {
-      const compact = item.length > 300_000 ? await compressDataUrl(item, 800, 0.6) : item;
-      if (compact.length <= 340_000) {
-        processed.push(compact);
+      if (item.length > 220_000) {
+        candidate = await compressDataUrl(item, 800, 0.58);
       }
-    } else if (item.length <= 340_000) {
-      processed.push(item);
+      if (candidate.length > MAX_SINGLE) {
+        candidate = await compressDataUrl(item, 640, 0.45);
+      }
+    }
+    if (candidate.length <= MAX_SINGLE && totalBytes + candidate.length <= MAX_TOTAL) {
+      processed.push(candidate);
+      totalBytes += candidate.length;
     }
   }
   return processed;
