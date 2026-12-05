@@ -1,0 +1,6 @@
+{
+  "name": "FixMyCountry",
+  "description": "AI-powered civic engagement platform to report public infrastructure issues, auto-route complaints to government authorities, track resolutions, and build transparent communities.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

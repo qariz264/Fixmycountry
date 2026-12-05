@@ -1,0 +1,220 @@
+import React, { useEffect, useRef, useState } from 'react';
+import L from 'leaflet';
+import { MapPin, Filter, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
+import { IssueReport, IssueCategory } from '../types';
+import { KENYA_COUNTIES } from '../data/initialData';
+
+interface InteractiveMapProps {
+  reports: IssueReport[];
+  openReportDetail: (report: IssueReport) => void;
+  language: 'en' | 'sw';
+}
+
+export const InteractiveMap: React.FC<InteractiveMapProps> = ({
+  reports,
+  openReportDetail,
+  language
+}) => {
+  const mapContainerRef = useRef<HTMLDivElement>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+
+  const [selectedCounty, setSelectedCounty] = useState('All');
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [selectedStatus, setSelectedStatus] = useState('All');
+
+  const categoriesList: IssueCategory[] = [
+    'Pothole', 'Flooding', 'Water Leak', 'Sewage', 'Broken Streetlight',
+    'Illegal Dumping', 'Garbage', 'Broken Traffic Lights', 'Public Hospital',
+    'Public School', 'Environment', 'Roads', 'Electricity', 'Public Safety', 'Other'
+  ];
+
+  // Filter reports
+  const filteredMapReports = reports.filter(r => {
+    if (r.isConfidential || r.sensitivityLevel === 'Confidential_NonPublic') return false;
+    if (selectedCounty !== 'All' && r.location.county.toLowerCase() !== selectedCounty.toLowerCase()) return false;
+    if (selectedCategory !== 'All' && r.category.toLowerCase() !== selectedCategory.toLowerCase()) return false;
+    if (selectedStatus !== 'All' && r.status.toLowerCase() !== selectedStatus.toLowerCase()) return false;
+    return true;
+  });
+
+  // Initialize Map
+  useEffect(() => {
+    if (!mapContainerRef.current) return;
+
+    if (!mapInstanceRef.current) {
+      // Kenya Center Lat -1.286389, Long 36.817223
+      const map = L.map(mapContainerRef.current).setView([-1.286389, 36.817223], 7);
+
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors | FixMyCountry Kenya',
+        maxZoom: 18
+      }).addTo(map);
+
+      markersLayerRef.current = L.layerGroup().addTo(map);
+      mapInstanceRef.current = map;
+    }
+
+    return () => {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
+    };
+  }, []);
+
+  // Update Markers
+  useEffect(() => {
+    if (!mapInstanceRef.current || !markersLayerRef.current) return;
+
+    markersLayerRef.current.clearLayers();
+
+    filteredMapReports.forEach((report) => {
+      const isResolved = report.status === 'Resolved' || report.status === 'Closed';
+      const isUrgent = report.urgency === 'Critical' || report.urgency === 'High';
+
+      const colorClass = isResolved ? '#22C55E' : isUrgent ? '#EF4444' : '#F59E0B';
+
+      const customIcon = L.divIcon({
+        className: 'custom-pin-marker',
+        html: `
+          <div style="
+            background-color: ${colorClass};
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            border: 3px solid white;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: bold;
+            font-size: 11px;
+          ">
+            ${isResolved ? '✓' : '!'}
+          </div>
+        `,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14]
+      });
+
+      const marker = L.marker([report.location.latitude, report.location.longitude], { icon: customIcon });
+
+      const popupContent = document.createElement('div');
+      popupContent.className = 'p-2 space-y-2 max-w-[220px] font-sans';
+      popupContent.innerHTML = `
+        <div style="font-[700]; font-size:12px; color:#0f172a; margin-bottom:2px;">
+          ${report.referenceNumber}
+        </div>
+        <div style="font-[600]; font-size:13px; color:#0f766e; leading:1.2;">
+          ${report.title}
+        </div>
+        <div style="font-size:11px; color:#64748b;">
+          📍 ${report.location.town}, ${report.location.county}
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+          <span style="font-size:10px; font-weight:700; background:#f1f5f9; padding:2px 6px; border-radius:4px;">
+            ${report.category}
+          </span>
+          <button id="popup-btn-${report.id}" style="background:#0f766e; color:white; border:none; border-radius:6px; padding:4px 8px; font-size:10px; font-weight:bold; cursor:pointer;">
+            View Details
+          </button>
+        </div>
+      `;
+
+      popupContent.querySelector(`#popup-btn-${report.id}`)?.addEventListener('click', () => {
+        openReportDetail(report);
+      });
+
+      marker.bindPopup(popupContent);
+      markersLayerRef.current?.addLayer(marker);
+    });
+
+  }, [filteredMapReports, openReportDetail]);
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+      
+      {/* Header & Controls */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold font-serif text-slate-900 flex items-center space-x-2">
+            <MapPin className="w-8 h-8 text-teal-600" />
+            <span>{language === 'sw' ? 'Ramani ya Kitaifa ya Kero' : 'Interactive Kenya Issue Map'}</span>
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            {language === 'sw' ? 'Gusa alama za ramani ili kuona ripoti za kijiografia katika kaunti zote 47.' : 'Click pin markers to explore geographic civic reports across all 47 Kenyan counties.'}
+          </p>
+        </div>
+
+        {/* Legend */}
+        <div className="flex items-center space-x-3 text-xs bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+          <span className="flex items-center space-x-1 font-semibold text-slate-700">
+            <span className="w-3 h-3 rounded-full bg-red-500" />
+            <span>Urgent / Unresolved</span>
+          </span>
+          <span className="flex items-center space-x-1 font-semibold text-slate-700">
+            <span className="w-3 h-3 rounded-full bg-amber-500" />
+            <span>In Progress</span>
+          </span>
+          <span className="flex items-center space-x-1 font-semibold text-slate-700">
+            <span className="w-3 h-3 rounded-full bg-emerald-500" />
+            <span>Resolved</span>
+          </span>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">County Filter</label>
+          <select
+            value={selectedCounty}
+            onChange={(e) => setSelectedCounty(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800"
+          >
+            <option value="All">All Counties (47)</option>
+            {KENYA_COUNTIES.map(c => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Category Filter</label>
+          <select
+            value={selectedCategory}
+            onChange={(e) => setSelectedCategory(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800"
+          >
+            <option value="All">All Categories</option>
+            {categoriesList.map(cat => (
+              <option key={cat} value={cat}>{cat}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Status Filter</label>
+          <select
+            value={selectedStatus}
+            onChange={(e) => setSelectedStatus(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800"
+          >
+            <option value="All">All Statuses</option>
+            <option value="Reported">Reported</option>
+            <option value="In Progress">In Progress</option>
+            <option value="Resolved">Resolved</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Map Container */}
+      <div className="bg-white rounded-3xl p-2 border border-slate-200/80 shadow-md">
+        <div ref={mapContainerRef} className="w-full h-[600px] rounded-2xl z-10" />
+      </div>
+
+    </div>
+  );
+};
