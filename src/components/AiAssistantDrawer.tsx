@@ -26,8 +26,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ language }
       id: '1',
       sender: 'ai',
       text: language === 'sw'
-        ? 'Jambo! Mimi ni Fixy AI, msaidizi wako wa masuala ya uraia na miundombinu. Ninawezaje kukusaidia leo kuhusiana na huduma za umma au mamlaka za serikali nchini Kenya?'
-        : 'Habari! I am Fixy AI, your civic assistant. How can I assist you today with reporting issues, identifying authorities, or understanding Kenyan civic rights?',
+        ? 'Jambo! Mimi ni Fixy AI, iliyotengenezwa na Alpha Tech (0117334197), msaidizi wako wa masuala ya uraia na miundombinu. Ninawezaje kukusaidia leo kuhusiana na huduma za umma au mamlaka za serikali nchini Kenya?'
+        : 'Habari! I am Fixy AI, developed by Alpha Tech (0117334197), your civic assistant for FixMyCountry Kenya. How can I assist you today with reporting issues, identifying authorities, or understanding Kenyan civic rights?',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
