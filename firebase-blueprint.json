@@ -103,7 +103,8 @@
           "type": "array"
         },
         "resolutionDetails": {
-          "type": "object"
+          "type": "object",
+          "description": "Resolution metadata including resolvedAt, resolverNote, uploaded resolutionPhotoUrl, communityDisputed, aiVerified, aiConfidence, and aiVerificationNote"
         },
         "isFlaggedSpam": {
           "type": "boolean"

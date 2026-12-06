@@ -21,12 +21,14 @@ import {
   Info,
   Upload,
   Camera,
-  X
+  X,
+  Loader2
 } from 'lucide-react';
 import { IssueReport, IssueCategory } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
-import { compressImageFile } from '../utils/imageUtils';
+import { compressImageFile, isShareableMediaUrl } from '../utils/imageUtils';
 import { lookupConfidentialReportInFirestore } from '../utils/firestoreReports';
+import { ReportCard } from './ReportCard';
 
 interface AnonymousPortalProps {
   reports: IssueReport[];
@@ -53,6 +55,7 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
   const [town, setTown] = useState('');
   const [evidenceUrl, setEvidenceUrl] = useState('');
   const [uploadedMedia, setUploadedMedia] = useState<string[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [urgency, setUrgency] = useState<'High' | 'Critical'>('Critical');
   const [submitting, setSubmitting] = useState(false);
   const [submittedResult, setSubmittedResult] = useState<any | null>(null);
@@ -64,16 +67,31 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    for (const file of Array.from(files) as File[]) {
-      try {
-        const compressed = await compressImageFile(file);
-        setUploadedMedia((prev) => [...prev.slice(0, 3), compressed]);
-      } catch (err) {
-        console.warn('Skipping oversized attachment:', err);
-      }
+    const remainingSlots = Math.max(0, 4 - uploadedMedia.length);
+    if (remainingSlots === 0) {
+      if (e.target) e.target.value = '';
+      return;
     }
 
-    if (e.target) e.target.value = '';
+    setUploadingMedia(true);
+    try {
+      const selected = (Array.from(files) as File[]).slice(0, remainingSlots);
+      const nextItems: string[] = [];
+      for (const file of selected) {
+        try {
+          const compressed = await compressImageFile(file);
+          nextItems.push(compressed);
+        } catch (err) {
+          console.warn('Skipping oversized attachment:', err);
+        }
+      }
+      if (nextItems.length > 0) {
+        setUploadedMedia((prev) => [...prev, ...nextItems].slice(0, 4));
+      }
+    } finally {
+      setUploadingMedia(false);
+      if (e.target) e.target.value = '';
+    }
   };
 
   // Status Lookup State
@@ -110,18 +128,24 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
   // Submit Form
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!description.trim()) return;
+    if (!title.trim() || !description.trim() || submitting || uploadingMedia) return;
 
     setSubmitting(true);
     try {
+      const urlCandidate = evidenceUrl.trim();
+      const photos = [
+        ...uploadedMedia,
+        ...(urlCandidate && isShareableMediaUrl(urlCandidate) ? [urlCandidate] : [])
+      ].slice(0, 4);
+
       const payload = {
-        title: title.trim() || `${category} Confidential Report`,
+        title: title.trim(),
         description: description.trim(),
         category,
         urgency,
         isAnonymous: true,
         sensitivityLevel: reportMode === 'sensitive' ? 'Confidential_NonPublic' : 'Corruption_PublicWhistleblower',
-        photos: [...uploadedMedia, ...(evidenceUrl.trim() ? [evidenceUrl.trim()] : [])],
+        photos,
         location: {
           county,
           town: town.trim() || `${county} Region`,
@@ -140,6 +164,7 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
       setDescription('');
       setTown('');
       setEvidenceUrl('');
+      setUploadedMedia([]);
     } catch (err) {
       console.error('Error submitting sensitive report:', err);
     } finally {
@@ -520,11 +545,16 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
                   </label>
                   <button
                     type="button"
+                    disabled={uploadingMedia || uploadedMedia.length >= 4}
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition-all"
+                    className="flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-all"
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{isSw ? 'Chagua Faili kutoka Kifaa' : 'Upload Media from Device'}</span>
+                    {uploadingMedia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                    <span>
+                      {uploadingMedia
+                        ? (isSw ? 'Inapakia...' : 'Processing...')
+                        : (isSw ? 'Chagua Faili kutoka Kifaa' : 'Upload Media from Device')}
+                    </span>
                   </button>
                 </div>
 
@@ -579,14 +609,16 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || uploadingMedia}
                   className="px-6 py-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-md flex items-center space-x-2 disabled:opacity-50"
                 >
                   <Lock className="w-4 h-4" />
                   <span>
-                    {submitting 
-                      ? (isSw ? 'Inawasilishwa kwa Siri...' : 'Encrypting & Submitting...') 
-                      : (isSw ? 'Wasilisha kwa Siri' : 'Submit Privately')}
+                    {uploadingMedia
+                      ? (isSw ? 'Inaandaa picha...' : 'Processing media...')
+                      : submitting 
+                        ? (isSw ? 'Inawasilishwa kwa Siri...' : 'Encrypting & Submitting...') 
+                        : (isSw ? 'Wasilisha kwa Siri' : 'Submit Privately')}
                   </span>
                 </button>
               </div>
@@ -711,29 +743,16 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {publicCorruptionReports.map((report) => (
-                <div 
+                <ReportCard
                   key={report.id}
-                  onClick={() => openReportDetail(report)}
-                  className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs hover:border-teal-500 transition-all cursor-pointer space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold flex items-center space-x-1">
-                      <ShieldAlert className="w-3 h-3" />
-                      <span>Whistleblower Case</span>
-                    </span>
-                    <span className="text-[11px] font-mono text-slate-400">{report.referenceNumber}</span>
-                  </div>
-
-                  <h4 className="font-bold text-slate-900 text-sm line-clamp-1">{report.title}</h4>
-                  <p className="text-xs text-slate-600 line-clamp-2">{report.description}</p>
-
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[11px] text-slate-500">
-                    <span className="font-bold text-teal-700">Reporter: Anonymous Whistleblower</span>
-                    <span>{report.location?.county} County</span>
-                  </div>
-                </div>
+                  report={report}
+                  onOpenDetail={openReportDetail}
+                  language={language}
+                  showViews={false}
+                  variant="whistleblower"
+                />
               ))}
             </div>
           )}

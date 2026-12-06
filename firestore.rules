@@ -58,10 +58,9 @@ service cloud.firestore {
 
     function isValidLocation(loc) {
       return loc is map &&
-        loc.keys().hasAll(['latitude', 'longitude', 'county', 'constituency', 'ward', 'town', 'address']) &&
-        loc.keys().hasOnly(['latitude', 'longitude', 'county', 'constituency', 'ward', 'town', 'address']) &&
-        (loc.latitude is int || loc.latitude is float) &&
-        (loc.longitude is int || loc.longitude is float) &&
+        loc.size() == 7 &&
+        loc.latitude is number &&
+        loc.longitude is number &&
         loc.county is string && loc.county.size() <= 100 &&
         loc.constituency is string && loc.constituency.size() <= 120 &&
         loc.ward is string && loc.ward.size() <= 120 &&
@@ -71,11 +70,7 @@ service cloud.firestore {
 
     function isValidAuthority(authObj) {
       return authObj is map &&
-        authObj.keys().hasAll(['id', 'name', 'department', 'level', 'email', 'phone']) &&
-        authObj.keys().hasOnly([
-          'id', 'name', 'department', 'county', 'level', 'email', 'phone',
-          'website', 'address', 'responseRatePercent', 'avgResolutionDays', 'verified'
-        ]) &&
+        authObj.size() >= 6 && authObj.size() <= 12 &&
         authObj.id is string && authObj.id.size() >= 1 && authObj.id.size() <= 100 &&
         authObj.name is string && authObj.name.size() >= 1 && authObj.name.size() <= 200 &&
         authObj.department is string && authObj.department.size() <= 250 &&
@@ -85,15 +80,14 @@ service cloud.firestore {
         (!('county' in authObj) || (authObj.county is string && authObj.county.size() <= 100)) &&
         (!('website' in authObj) || (authObj.website is string && authObj.website.size() <= 300)) &&
         (!('address' in authObj) || (authObj.address is string && authObj.address.size() <= 300)) &&
-        (!('responseRatePercent' in authObj) || (authObj.responseRatePercent is int || authObj.responseRatePercent is float)) &&
-        (!('avgResolutionDays' in authObj) || (authObj.avgResolutionDays is int || authObj.avgResolutionDays is float)) &&
+        (!('responseRatePercent' in authObj) || authObj.responseRatePercent is number) &&
+        (!('avgResolutionDays' in authObj) || authObj.avgResolutionDays is number) &&
         (!('verified' in authObj) || authObj.verified is bool);
     }
 
     function isValidReporter(rep) {
       return rep is map &&
-        rep.keys().hasAll(['id', 'name', 'username', 'isAnonymous']) &&
-        rep.keys().hasOnly(['id', 'name', 'username', 'isAnonymous', 'avatarUrl']) &&
+        rep.size() >= 4 && rep.size() <= 5 &&
         rep.id is string && rep.id.size() >= 1 && rep.id.size() <= 128 &&
         rep.name is string && rep.name.size() >= 1 && rep.name.size() <= 150 &&
         rep.username is string && rep.username.size() >= 1 && rep.username.size() <= 100 &&
@@ -103,18 +97,10 @@ service cloud.firestore {
 
     function isValidAiAnalysis(ai) {
       return ai is map &&
-        ai.keys().hasAll([
-          'confidenceScore', 'detectedIssue', 'severityRating', 'urgencyRecommended',
-          'isDuplicateNearby', 'moderationPassed', 'detectedObjects', 'suggestedCategory', 'summary'
-        ]) &&
-        ai.keys().hasOnly([
-          'confidenceScore', 'detectedIssue', 'severityRating', 'urgencyRecommended',
-          'isDuplicateNearby', 'duplicateRefNumber', 'moderationPassed', 'detectedObjects',
-          'suggestedCategory', 'summary'
-        ]) &&
-        (ai.confidenceScore is int || ai.confidenceScore is float) &&
+        ai.size() >= 9 && ai.size() <= 10 &&
+        ai.confidenceScore is number &&
         ai.detectedIssue is string && ai.detectedIssue.size() <= 300 &&
-        (ai.severityRating is int || ai.severityRating is float) &&
+        ai.severityRating is number &&
         isValidUrgency(ai.urgencyRecommended) &&
         ai.isDuplicateNearby is bool &&
         (!('duplicateRefNumber' in ai) || (ai.duplicateRefNumber is string && ai.duplicateRefNumber.size() <= 64)) &&
@@ -126,22 +112,30 @@ service cloud.firestore {
 
     function isValidResolutionDetails(res) {
       return res is map &&
+        res.size() >= 3 && res.size() <= 7 &&
         res.keys().hasAll(['resolvedAt', 'resolverNote', 'resolutionPhotoUrl']) &&
-        res.keys().hasOnly(['resolvedAt', 'resolverNote', 'resolutionPhotoUrl', 'communityDisputed']) &&
-        res.resolvedAt is string && res.resolvedAt.size() <= 64 &&
+        res.keys().hasOnly([
+          'resolvedAt', 'resolverNote', 'resolutionPhotoUrl',
+          'communityDisputed', 'aiVerified', 'aiConfidence', 'aiVerificationNote'
+        ]) &&
+        res.resolvedAt is string && res.resolvedAt.size() >= 1 && res.resolvedAt.size() <= 64 &&
         res.resolverNote is string && res.resolverNote.size() <= 2000 &&
-        res.resolutionPhotoUrl is string && res.resolutionPhotoUrl.size() <= 500000 &&
-        (!('communityDisputed' in res) || res.communityDisputed is bool);
+        res.resolutionPhotoUrl is string && res.resolutionPhotoUrl.size() >= 10 && res.resolutionPhotoUrl.size() <= 500000 &&
+        (!('communityDisputed' in res) || res.communityDisputed is bool) &&
+        (!('aiVerified' in res) || res.aiVerified is bool) &&
+        (!('aiConfidence' in res) || (res.aiConfidence is number && res.aiConfidence >= 0 && res.aiConfidence <= 1)) &&
+        (!('aiVerificationNote' in res) || (res.aiVerificationNote is string && res.aiVerificationNote.size() <= 500));
+    }
+
+    function isValidPublicMetadata(data) {
+      return isValidLocation(data.location) &&
+        isValidReporter(data.reporter) &&
+        isValidAuthority(data.authority) &&
+        isValidAiAnalysis(data.aiAnalysis);
     }
 
     function isValidPublicReport(data, reportId) {
-      return data.keys().hasAll([
-        'id', 'referenceNumber', 'title', 'description', 'category', 'urgency', 'status',
-        'photos', 'location', 'createdAt', 'updatedAt', 'reporter', 'affectedCount',
-        'affectedUserIds', 'views', 'authority', 'complaintTextEn', 'complaintTextSw',
-        'aiAnalysis', 'timeline', 'comments', 'sensitivityLevel', 'isConfidential'
-      ]) &&
-      data.keys().hasOnly([
+      return data.keys().hasOnly([
         'id', 'referenceNumber', 'title', 'description', 'category', 'urgency', 'status',
         'photos', 'videoUrl', 'location', 'createdAt', 'updatedAt', 'reporter',
         'affectedCount', 'affectedUserIds', 'views', 'authority', 'complaintTextEn',
@@ -159,18 +153,18 @@ service cloud.firestore {
       data.photos is list && data.photos.size() <= 4 &&
       (data.photos.size() == 0 || (data.photos[0] is string && data.photos[0].size() <= 500000)) &&
       (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 1000)) &&
-      isValidLocation(data.location) &&
+      data.location is map &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp &&
-      isValidReporter(data.reporter) &&
+      data.reporter is map &&
       data.affectedCount is int && data.affectedCount >= 0 &&
       data.affectedUserIds is list && data.affectedUserIds.size() <= 5000 &&
       (data.affectedUserIds.size() == 0 || data.affectedUserIds[0] is string) &&
       data.views is int && data.views >= 0 &&
-      isValidAuthority(data.authority) &&
+      data.authority is map &&
       data.complaintTextEn is string && data.complaintTextEn.size() <= 10000 &&
       data.complaintTextSw is string && data.complaintTextSw.size() <= 10000 &&
-      isValidAiAnalysis(data.aiAnalysis) &&
+      data.aiAnalysis is map &&
       data.timeline is list && data.timeline.size() >= 1 && data.timeline.size() <= 50 &&
       data.timeline[0] is map &&
       data.comments is list && data.comments.size() <= 200 &&
@@ -184,12 +178,7 @@ service cloud.firestore {
     }
 
     function isValidConfidentialReport(data, trackingCode) {
-      return data.keys().hasAll([
-        'id', 'confidentialTrackingCode', 'referenceNumber', 'title', 'description',
-        'category', 'urgency', 'status', 'photos', 'location', 'createdAt', 'updatedAt',
-        'authority', 'timeline', 'sensitivityLevel', 'isConfidential', 'targetProtectionAgencies'
-      ]) &&
-      data.keys().hasOnly([
+      return data.keys().hasOnly([
         'id', 'confidentialTrackingCode', 'referenceNumber', 'title', 'description',
         'category', 'urgency', 'status', 'photos', 'videoUrl', 'location', 'createdAt',
         'updatedAt', 'authority', 'timeline', 'sensitivityLevel', 'isConfidential',
@@ -219,6 +208,32 @@ service cloud.firestore {
       data.targetProtectionAgencies[0] is string;
     }
 
+    function isPublicActionUpdate() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return existing().status != 'Closed' && (
+        (
+          changed.hasOnly(['affectedCount', 'affectedUserIds', 'updatedAt']) &&
+          incoming().affectedCount <= existing().affectedCount + 1
+        ) ||
+        (
+          changed.hasOnly(['views', 'updatedAt']) &&
+          incoming().views == existing().views + 1
+        ) ||
+        (
+          changed.hasOnly(['comments', 'updatedAt']) &&
+          incoming().comments.size() == existing().comments.size() + 1
+        ) ||
+        (
+          changed.hasOnly(['status', 'resolutionDetails', 'timeline', 'updatedAt']) &&
+          incoming().status == 'Resolved' &&
+          'resolutionDetails' in incoming() &&
+          incoming().resolutionDetails.aiVerified == true &&
+          incoming().resolutionDetails.resolutionPhotoUrl.matches('^data:image/(jpeg|jpg|png|webp|gif|bmp|avif);base64,.*') &&
+          incoming().timeline.size() == existing().timeline.size() + 1
+        )
+      );
+    }
+
     // ==================== COLLECTIONS ====================
 
     // Public civic & redacted whistleblower reports: readable and creatable globally so every submitted case is visible everywhere
@@ -228,6 +243,7 @@ service cloud.firestore {
 
       allow create: if isValidId(reportId) &&
         isValidPublicReport(incoming(), reportId) &&
+        isValidPublicMetadata(incoming()) &&
         incoming().status in ['Reported', 'Sent to Authority'] &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -237,34 +253,17 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().referenceNumber == existing().referenceNumber &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().isConfidential == false && (
-          isAdmin() || (
-            existing().status != 'Closed' && (
-              // Action 1: Upvote / Toggle "I'm Affected Too"
-              (
-                incoming().diff(existing()).affectedKeys().hasOnly(['affectedCount', 'affectedUserIds', 'updatedAt']) &&
-                incoming().affectedCount <= existing().affectedCount + 1
-              ) ||
-              // Action 2: Increment view counter
-              (
-                incoming().diff(existing()).affectedKeys().hasOnly(['views', 'updatedAt']) &&
-                incoming().views == existing().views + 1
-              ) ||
-              // Action 3: Add community comment
-              (
-                incoming().diff(existing()).affectedKeys().hasOnly(['comments', 'updatedAt']) &&
-                incoming().comments.size() == existing().comments.size() + 1
-              ) ||
-              // Action 4: Citizen / Reporter mark issue resolved with proof
-              (
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionDetails', 'timeline', 'updatedAt']) &&
-                incoming().status == 'Resolved' &&
-                'resolutionDetails' in incoming() &&
-                incoming().timeline.size() == existing().timeline.size() + 1
-              )
+        incoming().updatedAt == request.time && (
+          (isAdmin() && isValidPublicMetadata(incoming()) && (
+            incoming().status != 'Resolved' ||
+            existing().status == 'Resolved' ||
+            (
+              'resolutionDetails' in incoming() &&
+              incoming().resolutionDetails.aiVerified == true &&
+              incoming().resolutionDetails.resolutionPhotoUrl.matches('^data:image/(jpeg|jpg|png|webp|gif|bmp|avif);base64,.*')
             )
-          )
+          )) ||
+          isPublicActionUpdate()
         );
 
       allow delete: if isValidId(reportId) && isAdmin();

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -27,7 +28,13 @@ import {
   UserProfile
 } from '../types';
 import { filterActiveReports, getAuthorityForCategory } from './authorityMatcher';
-import { compressDataUrl, sanitizePhotosForFirestore } from './imageUtils';
+import {
+  compressSinglePhotoForFirestore,
+  DEFAULT_REPORT_PHOTO_FALLBACK,
+  isShareableMediaUrl,
+  normalizeDisplayMediaUrl,
+  sanitizePhotosForFirestore
+} from './imageUtils';
 
 const SENSITIVE_NON_PUBLIC_CATEGORIES = [
   'Sexual Assault & GBV',
@@ -44,10 +51,7 @@ const CORRUPTION_CATEGORIES = [
   'Land Grabbing'
 ];
 
-const DEFAULT_REPORT_PHOTO =
-  'https://images.unsplash.com/photo-1541888946425-d0fbb186a5b3?auto=format&fit=crop&w=1000&q=80';
-const DEFAULT_RESOLUTION_PHOTO =
-  'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1000&q=80';
+const DEFAULT_REPORT_PHOTO = DEFAULT_REPORT_PHOTO_FALLBACK;
 
 function toIsoString(val: unknown): string {
   if (!val) return new Date().toISOString();
@@ -210,6 +214,19 @@ function mapDocToIssueReport(raw: Record<string, any>, docId: string): IssueRepo
           locationText: `${location.town} ${location.address} ${location.ward} ${location.constituency}`
         });
 
+  const mappedPhotos = Array.isArray(raw.photos)
+    ? raw.photos
+        .filter((p): p is string => typeof p === 'string' && isShareableMediaUrl(p))
+        .map((p) => normalizeDisplayMediaUrl(p))
+    : [];
+
+  const mappedResolutionDetails = raw.resolutionDetails
+    ? {
+        ...raw.resolutionDetails,
+        resolutionPhotoUrl: normalizeDisplayMediaUrl(raw.resolutionDetails.resolutionPhotoUrl)
+      }
+    : undefined;
+
   return {
     id: raw.id || docId,
     referenceNumber: raw.referenceNumber || docId,
@@ -218,7 +235,7 @@ function mapDocToIssueReport(raw: Record<string, any>, docId: string): IssueRepo
     category,
     urgency: sanitizeUrgency(raw.urgency),
     status: raw.status || 'Reported',
-    photos: Array.isArray(raw.photos) && raw.photos.length > 0 ? raw.photos : [DEFAULT_REPORT_PHOTO],
+    photos: mappedPhotos.length > 0 ? mappedPhotos : [DEFAULT_REPORT_PHOTO],
     videoUrl: raw.videoUrl,
     location,
     createdAt,
@@ -233,13 +250,26 @@ function mapDocToIssueReport(raw: Record<string, any>, docId: string): IssueRepo
     aiAnalysis: raw.aiAnalysis || sanitizeAiAnalysis(undefined, category, sanitizeUrgency(raw.urgency), location.town, false),
     timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
     comments: Array.isArray(raw.comments) ? raw.comments : [],
-    resolutionDetails: raw.resolutionDetails,
+    resolutionDetails: mappedResolutionDetails,
     isFlaggedSpam: raw.isFlaggedSpam,
     sensitivityLevel: raw.sensitivityLevel,
     isConfidential: Boolean(raw.isConfidential),
     confidentialTrackingCode: raw.confidentialTrackingCode,
     targetProtectionAgencies: raw.targetProtectionAgencies
   };
+}
+
+const DIAGNOSTIC_TEST_IDS = new Set<string>([
+  'rep-1796507824232-etof',
+  'rep-1796545153848-noyc',
+  'rep-1796545706441-1bw3'
+]);
+
+export function isDiagnosticTestReport(docId: string): boolean {
+  return (
+    DIAGNOSTIC_TEST_IDS.has(docId) ||
+    /^rep-(d|diag)-/i.test(docId)
+  );
 }
 
 /**
@@ -259,7 +289,9 @@ export function subscribeToPublicReports(
   return onSnapshot(
     q,
     (snapshot) => {
-      const loaded = snapshot.docs.map((d) => mapDocToIssueReport(d.data(), d.id));
+      const loaded = snapshot.docs
+        .filter((d) => !isDiagnosticTestReport(d.id))
+        .map((d) => mapDocToIssueReport(d.data(), d.id));
       const active = filterActiveReports(loaded) as IssueReport[];
       active.sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -276,6 +308,28 @@ export function subscribeToPublicReports(
       }
     }
   );
+}
+
+export async function fetchPublicReportsFromFirestore(): Promise<IssueReport[]> {
+  const reportsPath = 'reports';
+  const q = query(
+    collection(db, reportsPath),
+    where('isConfidential', '==', false),
+    limit(200)
+  );
+  try {
+    const snapshot = await getDocsFromServer(q);
+    const loaded = snapshot.docs
+      .filter((d) => !isDiagnosticTestReport(d.id))
+      .map((d) => mapDocToIssueReport(d.data(), d.id));
+    const active = filterActiveReports(loaded) as IssueReport[];
+    active.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    return active;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, reportsPath);
+  }
 }
 
 /**
@@ -330,15 +384,13 @@ export async function createReportInFirestore(
 
   const cleanAuthority = sanitizeAuthority(matchedAuthority);
   const urgency = sanitizeUrgency(reportData.urgency || (isSensitiveConfidential ? 'Critical' : 'High'));
-  const cleanPhotos = await sanitizePhotosForFirestore(
-    reportData.photos && reportData.photos.length > 0 ? reportData.photos : [DEFAULT_REPORT_PHOTO]
-  );
-  const title = clampStr(
-    reportData.title,
-    300,
-    `${category} reported in ${location.town || location.county}`
-  ) || `${category} Issue`;
-  const description = clampStr(reportData.description, 5000, 'Public infrastructure issue reported by citizen.');
+  const sanitizedPhotos = await sanitizePhotosForFirestore(reportData.photos || []);
+  const cleanPhotos = sanitizedPhotos.length > 0 ? sanitizedPhotos : [DEFAULT_REPORT_PHOTO];
+  const title = clampStr(reportData.title?.trim(), 300);
+  const description = clampStr(reportData.description?.trim(), 5000);
+  if (!title || !description) {
+    throw new Error('Please enter both an issue title and detailed description before submitting.');
+  }
 
   const reporterSource =
     reportData.reporter ||
@@ -543,26 +595,58 @@ export async function addCommentInFirestore(
   return nextComments;
 }
 
+export interface ResolutionAiVerificationInput {
+  verified: boolean;
+  confidence?: number;
+  note?: string;
+}
+
+function isUploadedRasterDataImage(url: string): boolean {
+  const trimmed = (url || '').trim();
+  return (
+    /^data:image\/(jpeg|jpg|png|webp|gif|bmp|avif);base64,/i.test(trimmed) &&
+    trimmed.length > 100
+  );
+}
+
 export async function resolveReportInFirestore(
   report: IssueReport,
   note: string,
   photoUrl: string,
-  actor = 'Original Reporter'
+  actor = 'Original Reporter',
+  aiVerification?: ResolutionAiVerificationInput
 ): Promise<{ resolutionDetails: ResolutionDetails; timeline: TimelineEntry[] }> {
-  let cleanPhoto = photoUrl || report.photos?.[0] || DEFAULT_RESOLUTION_PHOTO;
-  if (cleanPhoto.startsWith('data:image') && cleanPhoto.length > 320_000) {
-    cleanPhoto = await compressDataUrl(cleanPhoto, 800, 0.55);
+  const trimmedPhoto = (photoUrl || '').trim();
+  if (!isUploadedRasterDataImage(trimmedPhoto)) {
+    throw new Error('Please upload an image of the resolved case from your device before resolving.');
   }
-  if (cleanPhoto.length > 345_000) {
-    cleanPhoto = DEFAULT_RESOLUTION_PHOTO;
+  if (!aiVerification?.verified) {
+    throw new Error('AI verification of the uploaded resolution photo is required before marking this complaint as resolved.');
+  }
+
+  const cleanPhoto = await compressSinglePhotoForFirestore(
+    trimmedPhoto,
+    '',
+    240_000
+  );
+  if (!isUploadedRasterDataImage(cleanPhoto)) {
+    throw new Error('The uploaded resolution photo could not be processed. Please choose a clear JPEG or PNG photo.');
   }
 
   const nowIso = new Date().toISOString();
+  const confidenceVal =
+    typeof aiVerification.confidence === 'number' && Number.isFinite(aiVerification.confidence)
+      ? Math.max(0, Math.min(1, Math.round(aiVerification.confidence * 100) / 100))
+      : undefined;
+
   const resolutionDetails: ResolutionDetails = {
     resolvedAt: nowIso,
-    resolverNote: clampStr(note, 2000, 'Issue confirmed resolved by citizens.'),
+    resolverNote: clampStr(note, 2000, 'Issue confirmed resolved with AI-verified photo evidence.'),
     resolutionPhotoUrl: cleanPhoto,
-    communityDisputed: false
+    communityDisputed: false,
+    aiVerified: true,
+    ...(confidenceVal !== undefined ? { aiConfidence: confidenceVal } : {}),
+    ...(aiVerification.note ? { aiVerificationNote: clampStr(aiVerification.note, 500) } : {})
   };
 
   const nextTimeline: TimelineEntry[] = [
@@ -595,7 +679,8 @@ export async function updateReportStatusInFirestore(
   report: IssueReport,
   newStatus: ComplaintStatus,
   note?: string,
-  resolutionPhotoUrl?: string
+  resolutionPhotoUrl?: string,
+  aiVerification?: ResolutionAiVerificationInput
 ): Promise<void> {
   const nowIso = new Date().toISOString();
   const nextTimeline: TimelineEntry[] = [
@@ -616,18 +701,34 @@ export async function updateReportStatusInFirestore(
   };
 
   if (newStatus === 'Resolved') {
-    let cleanPhoto = resolutionPhotoUrl || report.photos?.[0] || DEFAULT_RESOLUTION_PHOTO;
-    if (cleanPhoto.startsWith('data:image') && cleanPhoto.length > 320_000) {
-      cleanPhoto = await compressDataUrl(cleanPhoto, 800, 0.55);
+    const trimmedPhoto = (resolutionPhotoUrl || '').trim();
+    if (!isUploadedRasterDataImage(trimmedPhoto)) {
+      throw new Error('Please upload an image of the resolved case before marking as Resolved.');
     }
-    if (cleanPhoto.length > 345_000) {
-      cleanPhoto = DEFAULT_RESOLUTION_PHOTO;
+    if (!aiVerification?.verified) {
+      throw new Error('AI verification of the uploaded resolution photo is required before marking as Resolved.');
     }
+    const cleanPhoto = await compressSinglePhotoForFirestore(
+      trimmedPhoto,
+      '',
+      240_000
+    );
+    if (!isUploadedRasterDataImage(cleanPhoto)) {
+      throw new Error('The uploaded resolution photo could not be processed. Please choose a clear JPEG or PNG photo.');
+    }
+    const confidenceVal =
+      typeof aiVerification.confidence === 'number' && Number.isFinite(aiVerification.confidence)
+        ? Math.max(0, Math.min(1, Math.round(aiVerification.confidence * 100) / 100))
+        : undefined;
+
     updatePayload.resolutionDetails = {
       resolvedAt: nowIso,
-      resolverNote: clampStr(note, 2000, 'Issue resolved and verified with evidence by authority.'),
+      resolverNote: clampStr(note, 2000, 'Issue resolved and verified with AI-checked photo evidence.'),
       resolutionPhotoUrl: cleanPhoto,
-      communityDisputed: false
+      communityDisputed: false,
+      aiVerified: true,
+      ...(confidenceVal !== undefined ? { aiConfidence: confidenceVal } : {}),
+      ...(aiVerification.note ? { aiVerificationNote: clampStr(aiVerification.note, 500) } : {})
     };
   }
 

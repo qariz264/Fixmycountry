@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   X, 
   MapPin, 
@@ -17,23 +17,37 @@ import {
   CheckCircle, 
   ExternalLink,
   ShieldAlert,
+  ShieldCheck,
+  AlertCircle,
   Send,
   Camera,
   Check,
   Upload,
   Image as ImageIcon,
-  Trash2
+  Trash2,
+  Loader2
 } from 'lucide-react';
 import { IssueReport } from '../types';
 import { downloadComplaintPdf } from '../lib/pdfGenerator';
-import { compressImageFile } from '../utils/imageUtils';
+import { compressImageFile, DEFAULT_REPORT_PHOTO_FALLBACK } from '../utils/imageUtils';
+import { ResolutionAiVerificationInput } from '../utils/firestoreReports';
+import {
+  isUploadedRasterImage,
+  ResolutionAiVerificationResult,
+  verifyResolutionImageWithAi
+} from '../utils/resolutionVerification';
 
 interface ReportDetailModalProps {
   report: IssueReport | null;
   onClose: () => void;
   toggleAffected: (reportId: string, e: React.MouseEvent) => void;
   onAddComment: (reportId: string, content: string) => void;
-  onResolveReport: (reportId: string, note: string, photoUrl: string) => void;
+  onResolveReport: (
+    reportId: string,
+    note: string,
+    photoUrl: string,
+    aiVerification: ResolutionAiVerificationInput
+  ) => Promise<void> | void;
   language: 'en' | 'sw';
 }
 
@@ -52,21 +66,48 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
   // Resolution Workflow Modal State
   const [showResolveForm, setShowResolveForm] = useState(false);
   const [resolverNote, setResolverNote] = useState('');
-  const [resolutionPhotoUrl, setResolutionPhotoUrl] = useState(
-    'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1000&q=80'
-  );
-  const [isCustomUpload, setIsCustomUpload] = useState(false);
+  const [resolutionPhotoUrl, setResolutionPhotoUrl] = useState('');
+  const [uploadingResolutionPhoto, setUploadingResolutionPhoto] = useState(false);
+  const [verifyingResolution, setVerifyingResolution] = useState(false);
+  const [resolveError, setResolveError] = useState<string | null>(null);
+  const [aiVerificationResult, setAiVerificationResult] =
+    useState<ResolutionAiVerificationResult | null>(null);
+
+  useEffect(() => {
+    setShowResolveForm(false);
+    setResolverNote('');
+    setResolutionPhotoUrl('');
+    setUploadingResolutionPhoto(false);
+    setVerifyingResolution(false);
+    setResolveError(null);
+    setAiVerificationResult(null);
+  }, [report?.id]);
 
   const handleDeviceImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      try {
-        const compressed = await compressImageFile(file);
-        setResolutionPhotoUrl(compressed);
-        setIsCustomUpload(true);
-      } catch {
-        // Ignore oversized non-image
+    e.target.value = '';
+    if (!file) return;
+
+    setResolveError(null);
+    setAiVerificationResult(null);
+
+    if (file.type && !file.type.startsWith('image/')) {
+      setResolveError('Please select a photo file (JPEG, PNG, or WebP) showing the resolved case.');
+      return;
+    }
+
+    setUploadingResolutionPhoto(true);
+    try {
+      const compressed = await compressImageFile(file);
+      if (!isUploadedRasterImage(compressed)) {
+        setResolveError('Please choose a valid JPEG, PNG, or WebP photo from your device.');
+        return;
       }
+      setResolutionPhotoUrl(compressed);
+    } catch (err: any) {
+      setResolveError(err?.message || 'Unable to process the selected image. Please try another photo.');
+    } finally {
+      setUploadingResolutionPhoto(false);
     }
   };
 
@@ -86,10 +127,47 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
     }
   };
 
-  const handleResolveSubmit = (e: React.FormEvent) => {
+  const handleResolveSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onResolveReport(report.id, resolverNote, resolutionPhotoUrl);
-    setShowResolveForm(false);
+    if (uploadingResolutionPhoto || verifyingResolution) return;
+
+    setResolveError(null);
+
+    if (!isUploadedRasterImage(resolutionPhotoUrl)) {
+      setResolveError(
+        'Please upload a photo showing the resolved complaint before marking this case as resolved.'
+      );
+      return;
+    }
+
+    setVerifyingResolution(true);
+    setAiVerificationResult(null);
+    try {
+      const result = await verifyResolutionImageWithAi(
+        report,
+        resolutionPhotoUrl,
+        resolverNote
+      );
+      setAiVerificationResult(result);
+
+      if (!result.verified) {
+        setResolveError(result.reason);
+        return;
+      }
+
+      await onResolveReport(report.id, resolverNote, resolutionPhotoUrl, {
+        verified: true,
+        confidence: result.confidence,
+        note: result.reason
+      });
+      setShowResolveForm(false);
+    } catch (err: any) {
+      setResolveError(
+        err?.message || 'Unable to verify resolution image right now. Please try again.'
+      );
+    } finally {
+      setVerifyingResolution(false);
+    }
   };
 
   return (
@@ -181,25 +259,113 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
             </h3>
 
             {report.resolutionDetails ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="relative rounded-2xl overflow-hidden h-52 border border-slate-200 dark:border-slate-700">
-                  <img src={report.photos[0]} alt="Before" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                  <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md text-xs font-extrabold bg-red-600 text-white shadow">
-                    BEFORE REPORT
-                  </span>
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="relative rounded-2xl overflow-hidden h-52 border border-slate-200 dark:border-slate-700 bg-slate-100">
+                    {report.photos[0]?.startsWith('data:video') ? (
+                      <video src={report.photos[0]} controls className="w-full h-full object-cover" />
+                    ) : (
+                      <img
+                        src={report.photos[0] || DEFAULT_REPORT_PHOTO_FALLBACK}
+                        alt="Before"
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const img = e.currentTarget;
+                          if (img.src !== DEFAULT_REPORT_PHOTO_FALLBACK) {
+                            img.src = DEFAULT_REPORT_PHOTO_FALLBACK;
+                          }
+                        }}
+                      />
+                    )}
+                    <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md text-xs font-extrabold bg-red-600 text-white shadow">
+                      BEFORE REPORT
+                    </span>
+                  </div>
+                  <div className="relative rounded-2xl overflow-hidden h-52 border border-slate-200 dark:border-slate-700 bg-slate-100">
+                    <img
+                      src={report.resolutionDetails.resolutionPhotoUrl || DEFAULT_REPORT_PHOTO_FALLBACK}
+                      alt="After"
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const img = e.currentTarget;
+                        if (img.src !== DEFAULT_REPORT_PHOTO_FALLBACK) {
+                          img.src = DEFAULT_REPORT_PHOTO_FALLBACK;
+                        }
+                      }}
+                    />
+                    <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md text-xs font-extrabold bg-green-600 text-white shadow">
+                      RESOLVED PROOF PHOTO
+                    </span>
+                  </div>
                 </div>
-                <div className="relative rounded-2xl overflow-hidden h-52 border border-slate-200 dark:border-slate-700">
-                  <img src={report.resolutionDetails.resolutionPhotoUrl} alt="After" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                  <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md text-xs font-extrabold bg-green-600 text-white shadow">
-                    RESOLVED PROOF PHOTO
-                  </span>
-                </div>
+
+                {report.resolutionDetails.aiVerified && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold">AI-verified resolution photo</span>
+                      {typeof report.resolutionDetails.aiConfidence === 'number' && (
+                        <span className="text-emerald-700">
+                          {' '}
+                          ({Math.round(report.resolutionDetails.aiConfidence * 100)}% confidence)
+                        </span>
+                      )}
+                      {report.resolutionDetails.aiVerificationNote && (
+                        <p className="text-emerald-800 mt-0.5 leading-relaxed">
+                          {report.resolutionDetails.aiVerificationNote}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {report.photos.length > 1 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {report.photos.slice(1).map((p, idx) => (
+                      <div key={idx} className="rounded-2xl overflow-hidden h-40 border border-slate-200 dark:border-slate-700 bg-slate-100">
+                        {p.startsWith('data:video') ? (
+                          <video src={p} controls className="w-full h-full object-cover" />
+                        ) : (
+                          <img
+                            src={p}
+                            alt={`Evidence ${idx + 2}`}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              const img = e.currentTarget;
+                              if (img.src !== DEFAULT_REPORT_PHOTO_FALLBACK) {
+                                img.src = DEFAULT_REPORT_PHOTO_FALLBACK;
+                              }
+                            }}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {report.photos.map((p, idx) => (
-                  <div key={idx} className="rounded-2xl overflow-hidden h-52 border border-slate-200 dark:border-slate-700">
-                    <img src={p} alt={`Evidence ${idx + 1}`} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                  <div key={idx} className="rounded-2xl overflow-hidden h-52 border border-slate-200 dark:border-slate-700 bg-slate-100">
+                    {p.startsWith('data:video') ? (
+                      <video src={p} controls className="w-full h-full object-cover" />
+                    ) : (
+                      <img
+                        src={p}
+                        alt={`Evidence ${idx + 1}`}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const img = e.currentTarget;
+                          if (img.src !== DEFAULT_REPORT_PHOTO_FALLBACK) {
+                            img.src = DEFAULT_REPORT_PHOTO_FALLBACK;
+                          }
+                        }}
+                      />
+                    )}
                   </div>
                 ))}
               </div>
@@ -395,14 +561,19 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
 
           {/* Resolution Input Drawer Form */}
           {showResolveForm && (
-            <form onSubmit={handleResolveSubmit} className="bg-green-50 dark:bg-green-950/40 p-4 rounded-2xl border border-green-200 dark:border-green-800 space-y-3">
-              <h4 className="text-xs font-bold text-green-900 dark:text-green-200 flex items-center space-x-1">
-                <CheckCircle className="w-4 h-4 text-green-600" />
-                <span>Confirm Issue Resolution with Proof Photo</span>
-              </h4>
+            <form onSubmit={handleResolveSubmit} className="bg-emerald-50/60 p-4 rounded-xl border border-emerald-200 space-y-3.5">
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900 flex items-center space-x-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                  <span>Confirm Issue Resolution with Photo Verification</span>
+                </h4>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Upload a current photo showing the resolved complaint. Fixy AI will inspect the photo before marking this case as resolved.
+                </p>
+              </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-green-900 dark:text-green-300 mb-1">
+                <label className="block text-xs font-medium text-slate-800 mb-1">
                   Resolution Notes / Outcome Description
                 </label>
                 <textarea
@@ -410,77 +581,115 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
                   value={resolverNote}
                   onChange={(e) => setResolverNote(e.target.value)}
                   placeholder="Describe how the authority fixed the issue (e.g. NCWSC sealed pipe burst and restored road margin)..."
-                  className="w-full px-3 py-2 rounded-xl border border-green-300 text-xs bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-green-900 dark:text-green-300 mb-1 flex items-center justify-between">
-                  <span>Upload Resolution Proof Image (Upload from Device / Gallery / Camera)</span>
-                  <span className="text-[10px] text-green-700 dark:text-green-400 font-normal">Pick photo from device or paste link</span>
+                <label className="block text-xs font-medium text-slate-800 mb-1">
+                  Upload Photo of Resolved Case <span className="text-red-600">*</span>
                 </label>
 
-                {/* Device Image File Picker Button & Input */}
-                <div className="space-y-2">
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <label className="flex-1 cursor-pointer flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl border-2 border-dashed border-green-400 dark:border-green-700 bg-white dark:bg-slate-900 hover:bg-green-100/50 dark:hover:bg-green-900/40 text-green-800 dark:text-green-200 text-xs font-bold transition-all shadow-sm">
-                      <Upload className="w-4 h-4 text-green-600" />
-                      <span>{isCustomUpload ? 'Change Selected Device Photo' : 'Pick Image from Device / Gallery / Camera'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        onChange={handleDeviceImagePick}
-                        className="hidden"
-                      />
-                    </label>
+                <div className="space-y-2.5">
+                  <label className="cursor-pointer flex items-center justify-center space-x-2 px-4 py-3 rounded-lg border border-dashed border-emerald-400 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold transition-colors">
+                    <Upload className="w-4 h-4 text-emerald-700" />
+                    <span>
+                      {uploadingResolutionPhoto
+                        ? 'Processing image...'
+                        : resolutionPhotoUrl
+                          ? 'Replace Uploaded Resolution Photo'
+                          : 'Upload Image from Device / Camera'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleDeviceImagePick}
+                      className="hidden"
+                      disabled={uploadingResolutionPhoto || verifyingResolution}
+                    />
+                  </label>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const url = window.prompt('Paste direct Image URL:', resolutionPhotoUrl);
-                        if (url) {
-                          setResolutionPhotoUrl(url);
-                          setIsCustomUpload(false);
-                        }
-                      }}
-                      className="px-3 py-2.5 rounded-xl bg-green-100 dark:bg-green-900/60 text-green-800 dark:text-green-200 text-xs font-bold hover:bg-green-200 transition-colors border border-green-300 dark:border-green-700 shrink-0"
-                    >
-                      Paste URL
-                    </button>
-                  </div>
-
-                  {/* Selected Image Thumbnail Preview */}
                   {resolutionPhotoUrl && (
-                    <div className="relative rounded-xl overflow-hidden border border-green-300 dark:border-green-700 bg-slate-950 max-h-40 flex items-center justify-center group">
+                    <div className="relative rounded-lg overflow-hidden border border-slate-200 bg-slate-950 max-h-48 flex items-center justify-center">
                       <img
                         src={resolutionPhotoUrl}
-                        alt="Resolution Evidence Preview"
-                        className="max-h-40 object-contain"
+                        alt="Uploaded Resolution Evidence"
+                        className="max-h-48 object-contain"
                       />
-                      <div className="absolute top-2 right-2 bg-slate-900/80 text-white text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center space-x-1">
-                        <ImageIcon className="w-3 h-3 text-green-400" />
-                        <span>Evidence Preview</span>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResolutionPhotoUrl('');
+                          setResolveError(null);
+                          setAiVerificationResult(null);
+                        }}
+                        disabled={verifyingResolution}
+                        className="absolute top-2 right-2 p-1.5 rounded-md bg-slate-900/80 hover:bg-slate-900 text-white text-xs"
+                        title="Remove uploaded image"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   )}
                 </div>
               </div>
 
-              <div className="flex justify-end space-x-2">
+              {aiVerificationResult && !aiVerificationResult.verified && !resolveError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold">AI Verification Rejected</div>
+                    {aiVerificationResult.observedState && (
+                      <div className="text-red-700">Observed: {aiVerificationResult.observedState}</div>
+                    )}
+                    <div>{aiVerificationResult.reason}</div>
+                  </div>
+                </div>
+              )}
+
+              {resolveError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold">
+                      {aiVerificationResult && !aiVerificationResult.verified
+                        ? 'AI Verification Did Not Confirm Resolution'
+                        : 'Resolution Photo Required'}
+                    </div>
+                    {aiVerificationResult?.observedState && (
+                      <div className="text-red-700">Observed: {aiVerificationResult.observedState}</div>
+                    )}
+                    <div>{resolveError}</div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end space-x-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setShowResolveForm(false)}
-                  className="px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 font-bold"
+                  disabled={verifyingResolution}
+                  className="px-3 py-1.5 text-xs text-slate-600 font-semibold hover:text-slate-900 disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-xl bg-green-700 text-white font-bold text-xs"
+                  disabled={uploadingResolutionPhoto || verifyingResolution || !resolutionPhotoUrl}
+                  className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold text-xs inline-flex items-center space-x-1.5 transition-colors"
                 >
-                  Confirm &amp; Publish Resolution
+                  {(uploadingResolutionPhoto || verifyingResolution) && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  <span>
+                    {uploadingResolutionPhoto
+                      ? 'Processing Photo...'
+                      : verifyingResolution
+                        ? 'Verifying Photo with AI...'
+                        : 'Verify Photo & Mark Resolved'}
+                  </span>
                 </button>
               </div>
             </form>

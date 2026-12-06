@@ -1,23 +1,19 @@
 import React from 'react';
-import { 
-  PlusCircle, 
-  Search, 
-  MapPin, 
-  CheckCircle2, 
-  Building2, 
-  Users, 
-  AlertTriangle, 
-  TrendingUp, 
-  ArrowRight, 
-  ThumbsUp, 
-  ShieldCheck, 
-  MessageSquare, 
-  Clock,
-  CheckCircle,
+import {
+  PlusCircle,
+  Search,
+  MapPin,
+  CheckCircle2,
+  Building2,
+  Users,
+  AlertTriangle,
+  ArrowRight,
   FileCheck,
   Heart
 } from 'lucide-react';
 import { AnalyticsStats, IssueReport } from '../types';
+import { DEFAULT_REPORT_PHOTO_FALLBACK } from '../utils/imageUtils';
+import { ReportCard } from './ReportCard';
 
 interface LandingPageProps {
   stats: AnalyticsStats;
@@ -216,77 +212,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {trendingReports.map((report) => (
-              <div
+              <ReportCard
                 key={report.id}
-                onClick={() => openReportDetail(report)}
-                className="bg-white rounded-2xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all cursor-pointer overflow-hidden group flex flex-col justify-between"
-              >
-                <div>
-                  <div className="relative h-48 overflow-hidden bg-slate-100">
-                    <img
-                      src={report.photos[0]}
-                      alt={report.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      referrerPolicy="no-referrer"
-                    />
-                    <div className="absolute top-3 left-3 flex items-center space-x-2">
-                      <span className={`px-2.5 py-1 rounded-md text-xs font-bold text-white shadow ${
-                        report.urgency === 'Critical' ? 'bg-red-600' :
-                        report.urgency === 'High' ? 'bg-amber-600' : 'bg-blue-600'
-                      }`}>
-                        {report.urgency}
-                      </span>
-                      <span className="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-900/80 text-white backdrop-blur">
-                        {report.category}
-                      </span>
-                    </div>
-                    <div className="absolute bottom-3 right-3 bg-slate-900/80 backdrop-blur text-white px-2 py-0.5 rounded text-[11px] font-mono">
-                      {report.referenceNumber}
-                    </div>
-                  </div>
-
-                  <div className="p-5 space-y-3">
-                    <div className="flex items-center space-x-1 text-xs font-bold text-teal-700">
-                      <MapPin className="w-3.5 h-3.5" />
-                      <span>{report.location.town}, {report.location.county} County</span>
-                    </div>
-
-                    <h3 className="font-bold text-base text-slate-900 line-clamp-2 leading-snug">
-                      {report.title}
-                    </h3>
-
-                    <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                      {report.description}
-                    </p>
-
-                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">
-                        {report.authority?.name || 'Local Authority'}
-                      </span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">
-                        {report.status}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="px-5 pb-5 pt-2 border-t border-slate-100 flex items-center justify-between">
-                  <button
-                    onClick={(e) => toggleAffected(report.id, e)}
-                    className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-teal-50 text-teal-700 hover:bg-teal-100 transition-colors text-xs font-bold"
-                  >
-                    <ThumbsUp className="w-3.5 h-3.5" />
-                    <span>{report.affectedCount || 0} {language === 'sw' ? 'Walioathiriwa' : 'Affected'}</span>
-                  </button>
-
-                  <div className="flex items-center space-x-3 text-xs text-slate-400">
-                    <span className="flex items-center space-x-1">
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>{report.comments?.length || 0}</span>
-                    </span>
-                  </div>
-                </div>
-              </div>
+                report={report}
+                onOpenDetail={openReportDetail}
+                onToggleAffected={toggleAffected}
+                language={language}
+                showViews={false}
+              />
             ))}
           </div>
         )}
@@ -320,43 +253,62 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {resolvedReports.slice(0, 2).map((report) => (
-              <div
+              <article
                 key={report.id}
                 onClick={() => openReportDetail(report)}
-                className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 cursor-pointer hover:border-teal-500 transition-colors"
+                className="bg-white rounded-xl border border-slate-200 hover:border-slate-300 p-5 cursor-pointer transition-colors"
               >
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-bold text-slate-700">{report.referenceNumber}</span>
-                  <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-900">
-                    <CheckCircle className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>RESOLVED</span>
-                  </span>
+                <div className="flex items-center justify-between text-xs mb-3">
+                  <span className="font-mono text-slate-500 tabular-nums">{report.referenceNumber}</span>
+                  <span className="font-semibold text-emerald-700">Resolved</span>
                 </div>
 
-                <h3 className="font-bold text-base text-slate-900 mb-2">{report.title}</h3>
-                <p className="text-xs font-medium text-slate-800 mb-4">{report.resolutionDetails?.resolverNote}</p>
+                <h3 className="font-semibold text-base text-slate-900 mb-1.5">{report.title}</h3>
+                <p className="text-[13px] text-slate-600 mb-4 line-clamp-2">{report.resolutionDetails?.resolverNote}</p>
 
                 {/* Before vs After comparison */}
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="relative rounded-xl overflow-hidden h-36 border border-slate-200">
-                    <img src={report.photos[0]} alt="Before repair" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-red-600 text-white">
-                      BEFORE REPORT
-                    </span>
+                  <div>
+                    <div className="rounded-lg overflow-hidden h-36 border border-slate-200 bg-slate-100">
+                      <img
+                        src={report.photos[0] || DEFAULT_REPORT_PHOTO_FALLBACK}
+                        alt="Before repair"
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const img = e.currentTarget;
+                          if (img.src !== DEFAULT_REPORT_PHOTO_FALLBACK) {
+                            img.src = DEFAULT_REPORT_PHOTO_FALLBACK;
+                          }
+                        }}
+                      />
+                    </div>
+                    <span className="block text-[11px] font-medium text-slate-500 mt-1.5">Before repair</span>
                   </div>
-                  <div className="relative rounded-xl overflow-hidden h-36 border border-slate-200">
-                    <img src={report.resolutionDetails?.resolutionPhotoUrl || report.photos[0]} alt="After repair" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white">
-                      AFTER REPAIR
-                    </span>
+                  <div>
+                    <div className="rounded-lg overflow-hidden h-36 border border-slate-200 bg-slate-100">
+                      <img
+                        src={report.resolutionDetails?.resolutionPhotoUrl || report.photos[0] || DEFAULT_REPORT_PHOTO_FALLBACK}
+                        alt="After repair"
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const img = e.currentTarget;
+                          if (img.src !== DEFAULT_REPORT_PHOTO_FALLBACK) {
+                            img.src = DEFAULT_REPORT_PHOTO_FALLBACK;
+                          }
+                        }}
+                      />
+                    </div>
+                    <span className="block text-[11px] font-medium text-emerald-700 mt-1.5">After repair</span>
                   </div>
                 </div>
 
-                <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-                  <span>Handled by: <strong className="text-slate-900">{report.authority?.name || 'Authority'}</strong></span>
-                  <span className="text-teal-800 font-bold hover:underline">View Proof &amp; Timeline &rarr;</span>
+                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                  <span className="truncate">Handled by <strong className="text-slate-900">{report.authority?.name || 'Authority'}</strong></span>
+                  <span className="text-teal-800 font-semibold hover:underline shrink-0 ml-2">View details &rarr;</span>
                 </div>
-              </div>
+              </article>
             ))}
           </div>
         )}

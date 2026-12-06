@@ -18,12 +18,14 @@ import { INITIAL_REPORTS, INITIAL_AUTHORITIES } from './data/initialData';
 import { computeAnalyticsStats } from './utils/analytics';
 import {
   subscribeToPublicReports,
+  fetchPublicReportsFromFirestore,
   createReportInFirestore,
   toggleAffectedInFirestore,
   addCommentInFirestore,
   resolveReportInFirestore,
   updateReportStatusInFirestore,
-  deleteReportInFirestore
+  deleteReportInFirestore,
+  ResolutionAiVerificationInput
 } from './utils/firestoreReports';
 
 function getOrCreateBrowserActorId(): string {
@@ -82,6 +84,7 @@ export default function App() {
   // Data State (synced live across all users & devices via Firestore)
   const [reports, setReports] = useState<IssueReport[]>(INITIAL_REPORTS);
   const [authorities, setAuthorities] = useState<AuthorityInfo[]>(INITIAL_AUTHORITIES);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
 
   // Real-time statistics calculated directly from reports
   const stats = useMemo(() => computeAnalyticsStats(reports, authorities), [reports, authorities]);
@@ -107,6 +110,7 @@ export default function App() {
         setSelectedReportDetail((prev) =>
           prev ? liveReports.find((r) => r.id === prev.id) || prev : null
         );
+        setLastSyncedAt(new Date());
         setSyncError(null);
       },
       (err) => {
@@ -133,11 +137,28 @@ export default function App() {
     document.documentElement.classList.remove('dark');
   };
 
+  // Manual server sync for analytics/public feed
+  const handleRefreshSync = async () => {
+    try {
+      const freshReports = await fetchPublicReportsFromFirestore();
+      setReports(freshReports);
+      setSelectedReportDetail((prev) =>
+        prev ? freshReports.find((r) => r.id === prev.id) || prev : null
+      );
+      setLastSyncedAt(new Date());
+      setSyncError(null);
+    } catch (err) {
+      console.error('Manual report sync error:', err);
+      setSyncError('Unable to sync live reports right now. Please check your connection.');
+    }
+  };
+
   // Handle Create Report (persisted globally in Firestore)
   const handleCreateReport = async (reportData: Partial<IssueReport>): Promise<IssueReport> => {
     const created = await createReportInFirestore(reportData, currentUser);
     if (!created.isConfidential) {
       setReports((prev) => (prev.some((r) => r.id === created.id) ? prev : [created, ...prev]));
+      setLastSyncedAt(new Date());
     }
     return created;
   };
@@ -164,6 +185,7 @@ export default function App() {
             : null
         );
       }
+      setLastSyncedAt(new Date());
     } catch (err) {
       console.error('Failed to update affected count:', err);
     }
@@ -200,18 +222,30 @@ export default function App() {
       if (selectedReportDetail?.id === reportId) {
         setSelectedReportDetail((prev) => (prev ? { ...prev, comments: nextComments } : null));
       }
+      setLastSyncedAt(new Date());
     } catch (err) {
       console.error('Failed to save comment:', err);
     }
   };
 
   // Mark Report as Resolved (Citizen / Reporter workflow)
-  const handleResolveReport = async (reportId: string, note: string, photoUrl: string) => {
+  const handleResolveReport = async (
+    reportId: string,
+    note: string,
+    photoUrl: string,
+    aiVerification?: ResolutionAiVerificationInput
+  ) => {
     const target = reports.find((r) => r.id === reportId);
     if (!target) return;
 
     try {
-      const { resolutionDetails, timeline } = await resolveReportInFirestore(target, note, photoUrl);
+      const { resolutionDetails, timeline } = await resolveReportInFirestore(
+        target,
+        note,
+        photoUrl,
+        'Original Reporter',
+        aiVerification
+      );
       setReports((prev) =>
         prev.map((r) =>
           r.id === reportId ? { ...r, status: 'Resolved', resolutionDetails, timeline } : r
@@ -222,9 +256,11 @@ export default function App() {
           prev ? { ...prev, status: 'Resolved', resolutionDetails, timeline } : null
         );
       }
+      setLastSyncedAt(new Date());
     } catch (err) {
       console.error('Failed to resolve report:', err);
-      setSyncError('Unable to mark report as resolved. Please try again.');
+      setSyncError('Unable to mark report as resolved. Please ensure the uploaded photo passes AI verification.');
+      throw err;
     }
   };
 
@@ -233,13 +269,14 @@ export default function App() {
     reportId: string,
     newStatus: any,
     note?: string,
-    photoUrl?: string
+    photoUrl?: string,
+    aiVerification?: ResolutionAiVerificationInput
   ) => {
     const target = reports.find((r) => r.id === reportId);
     if (!target) return;
 
     try {
-      await updateReportStatusInFirestore(target, newStatus, note, photoUrl);
+      await updateReportStatusInFirestore(target, newStatus, note, photoUrl, aiVerification);
     } catch (err) {
       console.error('Failed to update report status:', err);
       setSyncError(
@@ -355,7 +392,14 @@ export default function App() {
           <AuthorityDirectory authorities={authorities} language={language} />
         )}
 
-        {activeTab === 'analytics' && <AnalyticsDashboard stats={stats} language={language} />}
+        {activeTab === 'analytics' && (
+          <AnalyticsDashboard
+            stats={stats}
+            language={language}
+            lastSyncedAt={lastSyncedAt}
+            onRefreshSync={handleRefreshSync}
+          />
+        )}
 
         {activeTab === 'admin' && isAdmin && (
           <AdminDashboard

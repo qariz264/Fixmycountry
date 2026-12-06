@@ -873,7 +873,10 @@ apiApp.post('/api/reports', async (req, res) => {
       category,
       urgency: body.urgency || (isSensitiveConfidential ? 'Critical' : 'High'),
       status: isSensitiveConfidential ? 'Sent to Authority' : 'Reported',
-      photos: body.photos || ['https://images.unsplash.com/photo-1541888946425-d0fbb186a5b3?auto=format&fit=crop&w=1000&q=80'],
+      photos:
+        body.photos || [
+          "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 450'%3E%3Crect width='800' height='450' fill='%230f766e'/%3E%3Ctext x='400' y='230' text-anchor='middle' fill='%23ffffff' font-family='system-ui,sans-serif' font-size='24' font-weight='700'%3EFixMyCountry Civic Registry%3C/text%3E%3C/svg%3E"
+        ],
       videoUrl: body.videoUrl,
       location: body.location || {
         latitude: 0,
@@ -1116,7 +1119,12 @@ apiApp.get('/api/analytics', (req, res) => {
 
   const countyCounts: Record<string, number> = {};
   const categoryCounts: Record<string, number> = {};
-  const authorityCounts: Record<string, { totalHandled: number; resolvedCount: number }> = {};
+  const authorityCounts: Record<
+    string,
+    { totalHandled: number; resolvedCount: number; totalDays: number; resolvedWithDates: number }
+  > = {};
+  let totalDays = 0;
+  let resolvedCountWithDates = 0;
 
   reportsStore.forEach((r) => {
     if (r.location?.county) {
@@ -1126,20 +1134,48 @@ apiApp.get('/api/analytics', (req, res) => {
     if (r.category) {
       categoryCounts[r.category] = (categoryCounts[r.category] || 0) + 1;
     }
-    if (r.reporter?.id) activeUsersSet.add(r.reporter.id);
-    else if (r.reporter?.name) activeUsersSet.add(r.reporter.name);
+    if (r.reporter?.id && r.reporter.id !== 'anon' && r.reporter.id !== 'anon-whistleblower') {
+      activeUsersSet.add(r.reporter.id);
+    } else if (r.reporter?.name && !r.reporter?.isAnonymous) {
+      activeUsersSet.add(r.reporter.name);
+    } else if (r.id) {
+      activeUsersSet.add(`submission:${r.id}`);
+    }
 
     if (r.affectedUserIds && Array.isArray(r.affectedUserIds)) {
-      r.affectedUserIds.forEach((u) => activeUsersSet.add(u));
+      r.affectedUserIds.forEach((u) => {
+        if (u) activeUsersSet.add(u);
+      });
+    }
+
+    const isResolved = r.status === 'Resolved' || r.status === 'Closed';
+    let resolutionDays: number | null = null;
+    if (isResolved && r.resolutionDetails?.resolvedAt && r.createdAt) {
+      const diffMs = new Date(r.resolutionDetails.resolvedAt).getTime() - new Date(r.createdAt).getTime();
+      if (Number.isFinite(diffMs) && diffMs >= 0) {
+        resolutionDays = Math.max(0.1, Math.round((diffMs / (1000 * 60 * 60 * 24)) * 10) / 10);
+        totalDays += resolutionDays;
+        resolvedCountWithDates++;
+      }
     }
 
     if (r.authority?.name) {
       if (!authorityCounts[r.authority.name]) {
-        authorityCounts[r.authority.name] = { totalHandled: 0, resolvedCount: 0 };
+        authorityCounts[r.authority.name] = {
+          totalHandled: 0,
+          resolvedCount: 0,
+          totalDays: 0,
+          resolvedWithDates: 0
+        };
       }
-      authorityCounts[r.authority.name].totalHandled += 1;
-      if (r.status === 'Resolved' || r.status === 'Closed') {
-        authorityCounts[r.authority.name].resolvedCount += 1;
+      const entry = authorityCounts[r.authority.name];
+      entry.totalHandled += 1;
+      if (isResolved) {
+        entry.resolvedCount += 1;
+        if (resolutionDays !== null) {
+          entry.totalDays += resolutionDays;
+          entry.resolvedWithDates += 1;
+        }
       }
     }
   });
@@ -1153,31 +1189,18 @@ apiApp.get('/api/analytics', (req, res) => {
     .map(([category, count]) => ({ category, count }))
     .sort((a, b) => b.count - a.count);
 
-  let totalDays = 0;
-  let resolvedCountWithDates = 0;
-  reportsStore.forEach((r) => {
-    if ((r.status === 'Resolved' || r.status === 'Closed') && r.resolutionDetails?.resolvedAt && r.createdAt) {
-      const diffMs = new Date(r.resolutionDetails.resolvedAt).getTime() - new Date(r.createdAt).getTime();
-      const diffDays = Math.max(0.1, Math.round((diffMs / (1000 * 60 * 60 * 24)) * 10) / 10);
-      totalDays += diffDays;
-      resolvedCountWithDates++;
-    }
-  });
-
   const avgResolutionDays = resolvedCountWithDates > 0 ? Math.round((totalDays / resolvedCountWithDates) * 10) / 10 : 0;
   const resolutionRatePercent = total > 0 ? Math.round((resolved / total) * 100) : 0;
 
-  const authorityRankings = authoritiesStore.map((a) => {
-    const statsForAuth = authorityCounts[a.name] || { totalHandled: 0, resolvedCount: 0 };
-    const responseRate =
-      statsForAuth.totalHandled > 0 ? Math.round((statsForAuth.resolvedCount / statsForAuth.totalHandled) * 100) : a.responseRatePercent || 0;
-    return {
-      name: a.name,
-      totalHandled: statsForAuth.totalHandled,
-      avgDays: a.avgResolutionDays || 0,
-      responseRate
-    };
-  });
+  const authorityRankings = Object.entries(authorityCounts)
+    .filter(([, s]) => s.totalHandled > 0)
+    .map(([name, s]) => ({
+      name,
+      totalHandled: s.totalHandled,
+      avgDays: s.resolvedWithDates > 0 ? Math.round((s.totalDays / s.resolvedWithDates) * 10) / 10 : 0,
+      responseRate: Math.round((s.resolvedCount / s.totalHandled) * 100)
+    }))
+    .sort((a, b) => b.totalHandled - a.totalHandled || b.responseRate - a.responseRate);
 
   res.json({
     totalReports: total,
@@ -1569,6 +1592,176 @@ apiApp.post('/api/ai/assistant', async (req, res) => {
     console.error('Gemini AI assistant error:', err);
     res.status(502).json({
       error: err?.message || 'Failed to generate response from Fixy AI.'
+    });
+  }
+});
+
+apiApp.post('/api/ai/verify-resolution', async (req, res) => {
+  const {
+    reportTitle,
+    reportDescription,
+    category,
+    locationText,
+    beforePhoto,
+    resolutionImage,
+    resolverNote
+  } = req.body || {};
+
+  if (typeof resolutionImage !== 'string' || !resolutionImage.trim()) {
+    return res.status(400).json({
+      verified: false,
+      error: 'Please upload an image of the resolved case from your device before submitting.'
+    });
+  }
+
+  const cleanResolution = resolutionImage.trim();
+  const resMatch = cleanResolution.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!resMatch || resMatch[1].toLowerCase() === 'image/svg+xml' || resMatch[2].replace(/\s+/g, '').length < 100) {
+    return res.status(400).json({
+      verified: false,
+      error: 'Invalid resolution photo. Please upload a clear JPEG, PNG, or WebP photo from your device.'
+    });
+  }
+
+  if (typeof beforePhoto === 'string' && beforePhoto.trim() && cleanResolution === beforePhoto.trim()) {
+    return res.status(400).json({
+      verified: false,
+      error: 'The uploaded image is identical to the original complaint photo. Please upload a new photo showing the resolved state.'
+    });
+  }
+
+  const ai = getAiClient();
+  if (!ai) {
+    return res.status(503).json({
+      verified: false,
+      error: 'AI verification is currently unavailable because GEMINI_API_KEY is not configured on the server.'
+    });
+  }
+
+  const parts: any[] = [];
+  const cleanBefore = typeof beforePhoto === 'string' ? beforePhoto.trim() : '';
+  const beforeMatch = cleanBefore.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+  const hasBeforeImage = Boolean(beforeMatch && beforeMatch[1].toLowerCase() !== 'image/svg+xml');
+
+  if (hasBeforeImage && beforeMatch) {
+    parts.push({ text: 'IMAGE 1 — BEFORE (Original reported complaint photo):' });
+    parts.push({
+      inlineData: {
+        mimeType: beforeMatch[1],
+        data: beforeMatch[2].replace(/\s+/g, '')
+      }
+    });
+    parts.push({ text: 'IMAGE 2 — AFTER (Uploaded resolution proof photo to verify):' });
+  } else {
+    parts.push({ text: 'UPLOADED RESOLUTION PROOF IMAGE (Verify whether this image confirms the complaint is resolved):' });
+  }
+
+  parts.push({
+    inlineData: {
+      mimeType: resMatch[1],
+      data: resMatch[2].replace(/\s+/g, '')
+    }
+  });
+
+  const prompt = `You are a strict civic infrastructure verification inspector for FixMyCountry Kenya.
+A user is attempting to mark the following complaint as RESOLVED and uploaded the proof photo above.
+
+Complaint Details:
+- Category: ${String(category || 'Public Infrastructure').slice(0, 100)}
+- Title: ${String(reportTitle || 'N/A').slice(0, 250)}
+- Description: ${String(reportDescription || 'N/A').slice(0, 1200)}
+- Location: ${String(locationText || 'Kenya').slice(0, 200)}
+- User Resolution Note: ${String(resolverNote || 'None provided').slice(0, 500)}
+
+Verification Rules (Be Strict and Objective):
+1. Check whether the uploaded resolution image genuinely depicts a repaired, cleared, cleaned, restored, or resolved physical state relevant to the reported complaint category and context.
+2. Return verified = false if ANY of the following apply:
+   - The image is unrelated to the complaint (e.g., selfie, face, indoor desk, pet, random wall/sky with no relevant context, screenshot, text/meme, AI graphic).
+   - The image is blank, solid color, pitch dark, or too blurry/obstructed to verify anything.
+   - The image still visibly shows the unresolved problem (e.g., an unrepaired pothole, overflowing garbage pile, actively leaking/burst pipe, raw sewage puddle, unlit/broken fixture, floodwater still blocking the road).
+   - A BEFORE photo was provided and the AFTER photo appears to show the exact same unfixed defect with no clear remediation.
+3. Return verified = true ONLY if the uploaded image provides credible visual evidence consistent with the reported issue being resolved (for example: patched/paved road surface, cleared clean roadside/drain, repaired dry utility area, functioning streetlight, restored facility).
+
+Respond ONLY with JSON matching the schema:
+- "verified": boolean
+- "confidence": number between 0.0 and 1.0
+- "observedState": concise 1-sentence factual description of what is visible in the uploaded resolution image
+- "reason": clear 1-2 sentence explanation for the user stating why the resolution was verified or why it was rejected and what photo is needed`;
+
+  parts.push({ text: prompt });
+
+  try {
+    const schema = {
+      type: Type.OBJECT,
+      properties: {
+        verified: { type: Type.BOOLEAN },
+        confidence: { type: Type.NUMBER },
+        observedState: { type: Type.STRING },
+        reason: { type: Type.STRING }
+      },
+      required: ['verified', 'confidence', 'observedState', 'reason']
+    };
+
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          responseMimeType: 'application/json',
+          responseSchema: schema
+        }
+      });
+    } catch (primaryErr: any) {
+      const msg = String(primaryErr?.message || '');
+      if (msg.includes('404') || msg.toLowerCase().includes('not found') || primaryErr?.status === 404) {
+        response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: schema
+          }
+        });
+      } else {
+        throw primaryErr;
+      }
+    }
+
+    const parsed = JSON.parse(response.text || '{}');
+    const rawConfidence = Number(parsed.confidence);
+    const confidence = Number.isFinite(rawConfidence)
+      ? Math.max(0, Math.min(1, Math.round(rawConfidence * 100) / 100))
+      : 0;
+    const isVerified = parsed.verified === true && confidence >= 0.55;
+    const observedState =
+      typeof parsed.observedState === 'string' && parsed.observedState.trim()
+        ? parsed.observedState.trim().slice(0, 300)
+        : 'Image inspected by AI verification.';
+    let reason =
+      typeof parsed.reason === 'string' && parsed.reason.trim()
+        ? parsed.reason.trim().slice(0, 450)
+        : isVerified
+          ? 'The uploaded photo provides visual evidence that the reported issue has been resolved.'
+          : 'The uploaded photo does not clearly verify that the reported issue has been resolved.';
+
+    if (parsed.verified === true && confidence < 0.55) {
+      reason = `Verification confidence was too low (${Math.round(confidence * 100)}%). Please upload a clearer, closer photo showing the fixed area.`;
+    }
+
+    return res.json({
+      verified: isVerified,
+      confidence,
+      observedState,
+      reason
+    });
+  } catch (err: any) {
+    console.error('Gemini AI verify-resolution error:', err);
+    return res.status(502).json({
+      verified: false,
+      error: err?.message || 'Unable to verify the resolution photo right now. Please try again.'
     });
   }
 });

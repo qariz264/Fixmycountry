@@ -1,36 +1,23 @@
 import React, { useState, useRef, useMemo } from 'react';
-import { 
-  X, 
-  Upload, 
-  MapPin, 
-  Sparkles, 
-  AlertTriangle, 
-  ShieldAlert, 
-  CheckCircle2, 
-  Building2, 
-  FileText, 
-  Languages, 
-  Camera, 
+import {
+  X,
+  Upload,
+  MapPin,
+  AlertTriangle,
+  FileText,
+  Camera,
   Loader2,
-  Zap,
-  Info,
-  Paperclip,
   Search,
   Navigation,
   Compass,
   Check,
-  Phone,
-  Mail,
-  ExternalLink,
-  ShieldCheck,
-  User,
-  Image as ImageIcon
+  User
 } from 'lucide-react';
 import { IssueCategory, UrgencyLevel, IssueReport, AuthorityInfo, UserProfile } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
 import { getAuthorityForCategory, detectRoadAuthority, getCategoryAuthorityGuidance, ALL_AUTHORITIES } from '../utils/authorityMatcher';
 import { searchKenyanLocations, LocationSuggestion, KENYAN_LOCATION_SUGGESTIONS } from '../data/kenyanLocations';
-import { compressImageFile } from '../utils/imageUtils';
+import { compressImageFile, isShareableMediaUrl } from '../utils/imageUtils';
 
 interface ReportIssueModalProps {
   isOpen: boolean;
@@ -151,6 +138,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   const [aiAnalysisResult, setAiAnalysisResult] = useState<any | null>(null);
   const [complaintPreview, setComplaintPreview] = useState<{ en: string; sw: string } | null>(null);
   const [activeLangTab, setActiveLangTab] = useState<'en' | 'sw'>('en');
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -196,33 +184,71 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     }
   };
 
-  // Add media file from device (compressed for cloud persistence)
+  // Add media file from device (compressed for cloud persistence across all users)
   const handleDeviceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    for (const file of Array.from(files) as File[]) {
-      try {
-        const compressed = await compressImageFile(file);
-        setPhotos((prev) => [...prev.slice(0, 3), compressed]);
-      } catch (err: any) {
-        setSubmitError(err?.message || 'Unable to attach file. Please select an image photo.');
-      }
+    const remainingSlots = Math.max(0, 4 - photos.length);
+    if (remainingSlots === 0) {
+      setSubmitError('Maximum of 4 evidence photos/videos allowed per report.');
+      if (e.target) e.target.value = '';
+      return;
     }
 
-    if (e.target) e.target.value = '';
+    setSubmitError(null);
+    setUploadingMedia(true);
+    try {
+      const selectedFiles = (Array.from(files) as File[]).slice(0, remainingSlots);
+      const newlyCompressed: string[] = [];
+      for (const file of selectedFiles) {
+        try {
+          const compressed = await compressImageFile(file);
+          newlyCompressed.push(compressed);
+        } catch (err: any) {
+          setSubmitError(err?.message || 'Unable to attach file. Please select a JPEG or PNG image.');
+        }
+      }
+      if (newlyCompressed.length > 0) {
+        setPhotos((prev) => [...prev, ...newlyCompressed].slice(0, 4));
+      }
+    } finally {
+      setUploadingMedia(false);
+      if (e.target) e.target.value = '';
+    }
   };
 
   // Add photo URL
   const handleAddPhoto = () => {
-    if (photoInput.trim()) {
-      setPhotos([...photos, photoInput.trim()]);
-      setPhotoInput('');
+    const trimmed = photoInput.trim();
+    if (!trimmed) return;
+    if (!isShareableMediaUrl(trimmed)) {
+      setSubmitError('Please paste a valid public web image URL starting with https:// or http://');
+      return;
     }
+    if (photos.length >= 4) {
+      setSubmitError('Maximum of 4 evidence photos/videos allowed per report.');
+      return;
+    }
+    setSubmitError(null);
+    setPhotos((prev) => [...prev, trimmed].slice(0, 4));
+    setPhotoInput('');
   };
 
   // Run AI Analysis & Complaint Synthesis
   const handleRunAiAnalysis = async () => {
+    const trimmedTitle = title.trim();
+    const trimmedDesc = description.trim();
+    if (!trimmedTitle || !trimmedDesc) {
+      setSubmitError(
+        language === 'sw'
+          ? 'Tafadhali jaza kichwa cha tatizo na maelezo kamili kwanza.'
+          : 'Please enter both an issue title and detailed description before running analysis.'
+      );
+      return;
+    }
+
+    setSubmitError(null);
     setAnalyzingAi(true);
     try {
       // 1. Analyze issue
@@ -230,8 +256,8 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title,
-          description,
+          title: trimmedTitle,
+          description: trimmedDesc,
           category,
           county,
           photoBase64: photos[0]
@@ -253,8 +279,8 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           category: aiData.suggestedCategory || category,
-          title: title || `${category} reported in ${town || county}`,
-          description: description || 'Public infrastructure defect reported by citizen.',
+          title: trimmedTitle,
+          description: trimmedDesc,
           location: { county, constituency, ward, town, latitude: latitude ?? 0, longitude: longitude ?? 0 },
           urgency: aiData.urgencyRecommended || urgency,
           reporterName: isAnonymous
@@ -278,9 +304,27 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   // Submit Handler
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || uploadingMedia) return;
+
+    const trimmedTitle = title.trim();
+    const trimmedDescription = description.trim();
+    if (!trimmedTitle || !trimmedDescription) {
+      setSubmitError(
+        language === 'sw'
+          ? 'Tafadhali andika kichwa cha tatizo na maelezo halisi kabla ya kuwasilisha.'
+          : 'Please enter both an issue title and detailed description before submitting.'
+      );
+      return;
+    }
+
     setSubmitError(null);
     setSubmitting(true);
+
+    const pendingUrl = photoInput.trim();
+    const mergedPhotos =
+      pendingUrl && isShareableMediaUrl(pendingUrl) && photos.length < 4
+        ? [...photos, pendingUrl].slice(0, 4)
+        : [...photos];
 
     const reporterData = isAnonymous
       ? {
@@ -305,11 +349,11 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
           };
 
     const reportData: Partial<IssueReport> = {
-      title: title || `${category} issue in ${town || county}`,
-      description,
+      title: trimmedTitle,
+      description: trimmedDescription,
       category,
       urgency,
-      photos,
+      photos: mergedPhotos,
       authority: activeAuthority,
       location: {
         latitude: latitude ?? 0,
@@ -321,18 +365,18 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
         address: address.trim() || pinnedLocationLabel
       },
       reporter: reporterData,
-      complaintTextEn: complaintPreview?.en || `OFFICIAL CIVIC COMPLAINT\nLocation: ${town || county}\nCategory: ${category}\nDescription: ${description}`,
-      complaintTextSw: complaintPreview?.sw || `LALAMIKO RASMI LA URAIA\nMahali: ${town || county}\nAina: ${category}\nMaelezo: ${description}`,
+      complaintTextEn: complaintPreview?.en || `OFFICIAL CIVIC COMPLAINT\nLocation: ${town || county}\nCategory: ${category}\nDescription: ${trimmedDescription}`,
+      complaintTextSw: complaintPreview?.sw || `LALAMIKO RASMI LA URAIA\nMahali: ${town || county}\nAina: ${category}\nMaelezo: ${trimmedDescription}`,
       aiAnalysis: aiAnalysisResult || {
         confidenceScore: 0.95,
-        detectedIssue: title || `${category} infrastructure defect`,
+        detectedIssue: trimmedTitle,
         severityRating: urgency === 'Critical' ? 9 : 6,
         urgencyRecommended: urgency,
         isDuplicateNearby: false,
         moderationPassed: true,
         detectedObjects: [category],
         suggestedCategory: category,
-        summary: 'Issue verified by FixMyCountry AI.'
+        summary: 'Submitted directly by citizen.'
       }
     };
 
@@ -341,6 +385,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       setTitle('');
       setDescription('');
       setPhotos([]);
+      setPhotoInput('');
       setAiAnalysisResult(null);
       setComplaintPreview(null);
       setPinnedLocationLabel('');
@@ -354,49 +399,60 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6">
-      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-2xl w-full max-w-3xl overflow-hidden max-h-[90vh] flex flex-col">
-        
-        {/* Header */}
-        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800">
-          <div className="flex items-center space-x-2">
-            <div className="p-2 rounded-xl bg-teal-500/20 text-teal-300">
-              <ShieldAlert className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-bold text-lg font-serif">
-                {language === 'sw' ? 'Ripoti Tatizo la Miundombinu' : 'Report an Infrastructure Issue'}
-              </h2>
-              <p className="text-xs text-slate-400">
-                {language === 'sw' ? 'Mfumo wetu wa AI utatambua mamlaka husika na kutengeneza lalamiko.' : 'AI will identify responsible government authority and generate complaint.'}
-              </p>
-            </div>
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-3xl overflow-hidden max-h-[90vh] flex flex-col">
+
+        {/* Modal Header */}
+        <div className="px-6 py-5 bg-white border-b border-slate-200 flex items-start justify-between gap-4">
+          <div>
+            <h2 className="font-bold text-xl font-serif text-slate-900">
+              {language === 'sw' ? 'Ripoti Tatizo la Miundombinu' : 'Report an Infrastructure Issue'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              {language === 'sw'
+                ? 'Jaza maelezo ya kero, eneo husika, na ushahidi wa picha au video.'
+                : 'Provide clear details, location, and supporting photos or video for public tracking.'}
+            </p>
           </div>
-          <button onClick={onClose} className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close report modal"
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Scrollable Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-6 overflow-y-auto flex-1">
-          
-          {/* Photos Upload Section */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider">
-                {language === 'sw' ? '1. Picha na Video za Shida (Kifaa / Kamera)' : '1. Upload Photo / Video Evidence'}
-              </label>
+        {/* Form Body */}
+        <form onSubmit={handleSubmit} className="p-6 space-y-7 overflow-y-auto flex-1">
+
+          {/* Media Upload Section */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {language === 'sw' ? 'Picha na video za ushahidi' : 'Photos & video evidence'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {language === 'sw' ? 'Hadi faili 4 kutoka kwenye kifaa au kiungo cha mtandao.' : 'Up to 4 photos or short clips from your device or web URL.'}
+                </p>
+              </div>
               <button
                 type="button"
+                disabled={uploadingMedia || photos.length >= 4}
                 onClick={() => fileInputRef.current?.click()}
-                className="flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-xs transition-all"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{language === 'sw' ? 'Pakia kutoka Kifaa' : 'Choose Media from Device'}</span>
+                {uploadingMedia ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5 text-slate-600" />}
+                <span>
+                  {uploadingMedia
+                    ? (language === 'sw' ? 'Inapakia...' : 'Processing...')
+                    : (language === 'sw' ? 'Pakia faili' : 'Upload media')}
+                </span>
               </button>
             </div>
 
-            {/* Hidden device file input */}
             <input
               type="file"
               ref={fileInputRef}
@@ -405,10 +461,10 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
               onChange={handleDeviceFileUpload}
               className="hidden"
             />
-            
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {photos.map((url, idx) => (
-                <div key={idx} className="relative rounded-xl overflow-hidden h-28 border border-slate-200 bg-slate-100 group">
+                <div key={idx} className="relative rounded-lg overflow-hidden h-24 border border-slate-200 bg-slate-100 group">
                   {url.startsWith('data:video') ? (
                     <video src={url} className="w-full h-full object-cover" />
                   ) : (
@@ -416,75 +472,81 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                   )}
                   <button
                     type="button"
+                    aria-label={`Remove media ${idx + 1}`}
                     onClick={() => setPhotos(photos.filter((_, i) => i !== idx))}
-                    className="absolute top-1 right-1 bg-red-600 text-white p-1 rounded-full text-xs hover:bg-red-700 shadow-md transition-transform hover:scale-110"
+                    className="absolute top-1.5 right-1.5 bg-slate-900/80 text-white p-1 rounded-md hover:bg-red-600 transition-colors"
                   >
                     <X className="w-3 h-3" />
                   </button>
-                  <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-900/80 text-white backdrop-blur-xs">
-                    #{idx + 1}
-                  </span>
                 </div>
               ))}
 
-              <div 
-                onClick={() => fileInputRef.current?.click()}
-                className="rounded-xl border-2 border-dashed border-teal-500/60 hover:border-teal-600 h-28 flex flex-col items-center justify-center p-2 text-center bg-teal-50/50 hover:bg-teal-100/60 transition-all cursor-pointer group"
-              >
-                <Camera className="w-6 h-6 text-teal-600 mb-1 group-hover:scale-110 transition-transform" />
-                <span className="text-[11px] font-bold text-teal-800">
-                  {language === 'sw' ? 'Ongeza Picha / Video' : 'Add Device Media'}
-                </span>
-                <span className="text-[9px] text-slate-500">
-                  {language === 'sw' ? 'Kamera au Faili' : 'Camera or Files'}
-                </span>
-              </div>
+              {photos.length < 4 && (
+                <button
+                  type="button"
+                  onClick={() => !uploadingMedia && fileInputRef.current?.click()}
+                  className="rounded-lg border border-dashed border-slate-300 hover:border-slate-400 h-24 flex flex-col items-center justify-center p-2 text-center bg-slate-50/70 hover:bg-slate-100/70 transition-colors cursor-pointer"
+                >
+                  {uploadingMedia ? (
+                    <Loader2 className="w-5 h-5 text-slate-500 mb-1 animate-spin" />
+                  ) : (
+                    <Camera className="w-5 h-5 text-slate-500 mb-1" />
+                  )}
+                  <span className="text-xs font-medium text-slate-700">
+                    {uploadingMedia
+                      ? (language === 'sw' ? 'Inaandaa...' : 'Optimizing...')
+                      : (language === 'sw' ? 'Ongeza picha' : 'Add media')}
+                  </span>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    {photos.length} / 4
+                  </span>
+                </button>
+              )}
             </div>
 
-            <div className="flex items-center space-x-2 pt-1">
+            <div className="flex items-center gap-2 pt-1">
               <input
                 type="url"
-                placeholder="Or paste web image/media URL..."
+                placeholder={language === 'sw' ? 'Au bandika kiungo cha picha/video (https://...)' : 'Or paste an image or video URL (https://...)'}
                 value={photoInput}
                 onChange={(e) => setPhotoInput(e.target.value)}
-                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs bg-slate-50 text-slate-800"
+                className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
               />
               <button
                 type="button"
                 onClick={handleAddPhoto}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 text-white text-xs font-bold hover:bg-slate-700 transition-colors"
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
               >
-                Add URL
+                {language === 'sw' ? 'Ongeza' : 'Add URL'}
               </button>
             </div>
-          </div>
+          </section>
 
-          {/* Location Capture */}
-          <div className="space-y-3 pt-4 border-t border-slate-100">
-            <div className="flex items-center justify-between">
-              <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider">
-                {language === 'sw' ? '2. Eneo & Majira ya GPS' : '2. Location & GPS Coordinates'}
-              </label>
+          {/* Location Section */}
+          <section className="space-y-3 pt-6 border-t border-slate-200">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {language === 'sw' ? 'Eneo na majira ya GPS' : 'Location details'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {language === 'sw' ? 'Tafuta mtaa au tumia GPS ya kifaa chako.' : 'Search a Kenyan road or ward, or detect your current GPS coordinates.'}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={handleGetGps}
                 disabled={locating}
-                className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-teal-50 text-teal-700 text-xs font-bold border border-teal-200 hover:bg-teal-100 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
               >
-                {locating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
-                <span>{locating ? (language === 'sw' ? 'Inatafuta Eneo...' : 'Locating...') : (language === 'sw' ? 'Tambua GPS Moja kwa Moja' : 'Auto Detect GPS')}</span>
+                {locating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5 text-slate-500" />}
+                <span>{locating ? (language === 'sw' ? 'Inatafuta...' : 'Locating...') : (language === 'sw' ? 'Tumia GPS' : 'Use current GPS')}</span>
               </button>
             </div>
 
-            {/* Location Search Bar with Auto-Suggestions */}
             <div className="relative">
-              <label className="block text-[11px] font-bold text-teal-800 mb-1 flex items-center justify-between">
-                <span>{language === 'sw' ? 'Tafuta Mtaa, Wodi au Eneo Kenya' : 'Search Street, Ward, Highway or Landmark'}</span>
-                <span className="text-[10px] font-normal text-slate-500">{language === 'sw' ? 'Pendekezo la papo hapo' : 'Live Kenyan auto-suggestions'}</span>
-              </label>
-
               <div className="relative">
-                <Search className="w-4 h-4 text-teal-600 absolute left-3 top-3 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
                 <input
                   type="text"
                   value={locationSearchQuery}
@@ -493,8 +555,8 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                     setShowLocationDropdown(true);
                   }}
                   onFocus={() => setShowLocationDropdown(true)}
-                  placeholder={language === 'sw' ? 'Andika jina la mtaa, wodi au barabara (m.f. Parklands, Waiyaki Way, Nyali, Kisumu CBD)...' : 'Type ward, street, highway, or landmark (e.g. Parklands, Waiyaki Way, Nyali, Kisumu CBD)...'}
-                  className="w-full pl-9 pr-8 py-2.5 rounded-xl border border-teal-300 text-xs bg-teal-50/40 text-slate-800 font-semibold focus:ring-2 focus:ring-teal-500 outline-hidden shadow-xs"
+                  placeholder={language === 'sw' ? 'Tafuta mtaa, wodi au barabara (m.f. Parklands, Waiyaki Way, Nyali)...' : 'Search street, ward, highway, or landmark (e.g. Parklands, Waiyaki Way, Nyali)...'}
+                  className="w-full pl-9 pr-8 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 />
                 {locationSearchQuery && (
                   <button
@@ -503,35 +565,31 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                       setLocationSearchQuery('');
                       setShowLocationDropdown(false);
                     }}
-                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 )}
               </div>
 
-              {/* Quick Suggestion Chips */}
-              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mr-1">
-                  {language === 'sw' ? 'Eneo Maarufu:' : 'Popular:'}
-                </span>
-                {['Waiyaki Way', 'Parklands', 'Argwings Kodhek', 'Thika Superhighway', 'Nyali', 'Kisumu CBD', 'Eldoret CBD'].map((chip) => (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-[11px] text-slate-500">
+                <span>{language === 'sw' ? 'Maeneo maarufu:' : 'Quick fill:'}</span>
+                {['Waiyaki Way', 'Parklands', 'Argwings Kodhek', 'Thika Superhighway', 'Nyali', 'Kisumu CBD'].map((chip) => (
                   <button
                     key={chip}
                     type="button"
                     onClick={() => handleQuickSelectLocation(chip)}
-                    className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700 hover:bg-teal-100 hover:text-teal-900 transition-colors border border-slate-200"
+                    className="text-slate-700 hover:text-teal-800 hover:underline font-medium"
                   >
-                    + {chip}
+                    {chip}
                   </button>
                 ))}
               </div>
 
-              {/* Auto-Suggestions Dropdown */}
               {showLocationDropdown && (
-                <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-teal-200 rounded-2xl shadow-xl max-h-64 overflow-y-auto divide-y divide-slate-100">
-                  <div className="p-2 bg-teal-50/80 text-[10px] font-extrabold uppercase tracking-wider text-teal-800 flex items-center justify-between">
-                    <span>{language === 'sw' ? 'Maeneo Yaliyopendekezwa Kenya' : 'Matching Kenyan Locations'}</span>
+                <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-60 overflow-y-auto divide-y divide-slate-100">
+                  <div className="px-3 py-2 bg-slate-50 text-[11px] font-medium text-slate-600 flex items-center justify-between">
+                    <span>{language === 'sw' ? 'Maeneo yanayolingana' : 'Suggested Kenyan locations'}</span>
                     <button
                       type="button"
                       onClick={() => setShowLocationDropdown(false)}
@@ -547,44 +605,23 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                         key={loc.id}
                         type="button"
                         onClick={() => handleSelectLocationSuggestion(loc)}
-                        className="w-full text-left p-2.5 hover:bg-teal-50/80 transition-colors flex items-start space-x-2.5 group"
+                        className="w-full text-left px-3 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5"
                       >
-                        <div className="p-1.5 rounded-lg bg-teal-100 text-teal-700 group-hover:scale-110 transition-transform mt-0.5 shrink-0">
-                          {loc.type === 'Major Highway' ? (
-                            <Navigation className="w-3.5 h-3.5" />
-                          ) : loc.type === 'Landmark' ? (
-                            <Sparkles className="w-3.5 h-3.5" />
-                          ) : loc.type === 'Ward / Suburb' ? (
-                            <Building2 className="w-3.5 h-3.5" />
-                          ) : (
-                            <MapPin className="w-3.5 h-3.5" />
-                          )}
-                        </div>
+                        <MapPin className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-slate-900 group-hover:text-teal-700 truncate">
-                              {loc.label}
-                            </span>
-                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0 ml-1">
-                              {loc.type}
-                            </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-slate-900 truncate">{loc.label}</span>
+                            <span className="text-[11px] text-slate-400 shrink-0">{loc.type}</span>
                           </div>
                           <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                            {loc.address}
+                            {loc.ward} · {loc.constituency} · {loc.county} County
                           </p>
-                          <div className="flex items-center space-x-2 text-[10px] text-slate-400 mt-0.5 font-mono">
-                            <span>Ward: {loc.ward}</span>
-                            <span>•</span>
-                            <span>Const: {loc.constituency}</span>
-                            <span>•</span>
-                            <span className="text-teal-600 font-semibold">{loc.county} County</span>
-                          </div>
                         </div>
                       </button>
                     ))
                   ) : (
                     <div className="p-3 text-center text-xs text-slate-500">
-                      {language === 'sw' ? 'Hakuna eneo lililopatikana kwenye hifadhi.' : 'No exact pre-indexed location found.'}
+                      {language === 'sw' ? 'Hakuna eneo lililopatikana.' : 'No matching location found.'}
                     </div>
                   )}
 
@@ -592,13 +629,13 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                     <button
                       type="button"
                       onClick={handleUseCustomLocation}
-                      className="w-full text-left p-2.5 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-teal-700 flex items-center space-x-2 transition-colors border-t border-slate-100"
+                      className="w-full text-left px-3 py-2.5 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-teal-800 flex items-center gap-2 border-t border-slate-100"
                     >
-                      <Compass className="w-4 h-4 text-teal-600 shrink-0" />
+                      <Compass className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         {language === 'sw'
-                          ? `Pin eneo maalum: "${locationSearchQuery}"`
-                          : `Pin Custom Location: "${locationSearchQuery}"`}
+                          ? `Tumia eneo hili: "${locationSearchQuery}"`
+                          : `Use custom location: "${locationSearchQuery}"`}
                       </span>
                     </button>
                   )}
@@ -606,28 +643,26 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
               )}
             </div>
 
-            {/* Pinned Location Confirmation Banner */}
             {pinnedLocationLabel && (
-              <div className="p-2.5 bg-teal-50 border border-teal-200 rounded-xl flex items-center justify-between text-xs text-teal-900">
-                <div className="flex items-center space-x-2 min-w-0">
-                  <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
-                  <span className="font-bold truncate">
-                    {language === 'sw' ? 'Eneo lililowekwa:' : 'Pinned Location:'} {pinnedLocationLabel}
-                  </span>
-                </div>
-                <span className="font-mono text-[10px] bg-teal-100 text-teal-800 px-2 py-0.5 rounded-md font-semibold shrink-0 ml-2">
-                  {county} • Lat {latitude}, Long {longitude}
+              <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between text-xs text-slate-700">
+                <span className="font-medium truncate">
+                  {language === 'sw' ? 'Eneo lililochaguliwa:' : 'Selected:'} {pinnedLocationLabel}
                 </span>
+                {latitude !== null && longitude !== null && (
+                  <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0 ml-2">
+                    {latitude}, {longitude}
+                  </span>
+                )}
               </div>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">County (Kaunti)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">County</label>
                 <select
                   value={county}
                   onChange={(e) => setCounty(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-800 font-semibold"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 >
                   {KENYA_COUNTIES.map(c => (
                     <option key={c} value={c}>{c}</option>
@@ -636,39 +671,38 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Constituency</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Constituency</label>
                 <input
                   type="text"
                   value={constituency}
                   onChange={(e) => setConstituency(e.target.value)}
-                  placeholder="e.g. Westlands / Nyali"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-800"
+                  placeholder="e.g. Westlands"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Ward &amp; Town</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ward &amp; town</label>
                 <input
                   type="text"
                   value={town}
                   onChange={(e) => setTown(e.target.value)}
-                  placeholder="e.g. Parklands, Westlands"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-800"
+                  placeholder="e.g. Parklands"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 />
               </div>
             </div>
 
-            {/* Location GPS Status Bar */}
-            <div className="flex items-center justify-between text-xs p-2.5 rounded-xl border border-slate-200 bg-slate-50">
-              <div className="flex items-center space-x-2">
-                <Navigation className={`w-4 h-4 ${latitude !== null ? 'text-teal-600' : 'text-slate-400'}`} />
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <div className="flex items-center gap-1.5">
+                <Navigation className="w-3.5 h-3.5 text-slate-400" />
                 {latitude !== null && longitude !== null ? (
-                  <span className="font-mono text-[11px] font-bold text-teal-800">
-                    GPS Coordinates: Lat {latitude}, Long {longitude}
+                  <span className="font-mono text-[11px] text-slate-700 tabular-nums">
+                    GPS: {latitude}, {longitude}
                   </span>
                 ) : (
-                  <span className="text-[11px] text-slate-500">
-                    {gpsStatusMessage || (language === 'sw' ? 'Hakuna GPS iliyowekwa (Hiari - Bofya "Tambua GPS" au tafuta eneo)' : 'GPS Coordinates: Not set (Optional - click "Auto Detect GPS" or search location)')}
+                  <span className="text-[11px]">
+                    {gpsStatusMessage || (language === 'sw' ? 'GPS haijawekwa (hiari)' : 'GPS coordinates not set (optional)')}
                   </span>
                 )}
               </div>
@@ -680,27 +714,27 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                     setLongitude(null);
                     setGpsStatusMessage(null);
                   }}
-                  className="text-[10px] text-slate-500 hover:text-red-600 underline font-semibold shrink-0 ml-2"
+                  className="text-[11px] text-slate-500 hover:text-red-600 hover:underline font-medium"
                 >
                   Clear GPS
                 </button>
               )}
             </div>
-          </div>
+          </section>
 
-          {/* Issue Details */}
-          <div className="space-y-3 pt-4 border-t border-slate-100">
-            <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider">
-              {language === 'sw' ? '3. Aina ya Kero na Maelezo' : '3. Category & Problem Details'}
-            </label>
+          {/* Issue Details & Routing */}
+          <section className="space-y-4 pt-6 border-t border-slate-200">
+            <h3 className="text-sm font-semibold text-slate-900">
+              {language === 'sw' ? 'Maelezo ya tatizo na mamlaka' : 'Issue details & authority routing'}
+            </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Category</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
                 <select
                   value={category}
                   onChange={(e) => handleCategoryChange(e.target.value as IssueCategory)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-800 font-semibold"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 >
                   {categoriesList.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
@@ -709,18 +743,21 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Urgency Level</label>
-                <div className="grid grid-cols-4 gap-1">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Urgency</label>
+                <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg">
                   {(['Low', 'Medium', 'High', 'Critical'] as UrgencyLevel[]).map((urg) => (
                     <button
                       key={urg}
                       type="button"
                       onClick={() => setUrgency(urg)}
-                      className={`py-2 rounded-lg text-[11px] font-bold border ${
+                      className={`py-1.5 rounded-md text-xs font-medium transition-colors ${
                         urgency === urg
-                          ? urg === 'Critical' ? 'bg-red-600 text-white border-red-600' :
-                            urg === 'High' ? 'bg-amber-600 text-white border-amber-600' : 'bg-teal-600 text-white border-teal-600'
-                          : 'bg-white text-slate-700 border-slate-200'
+                          ? urg === 'Critical'
+                            ? 'bg-red-600 text-white shadow-xs'
+                            : urg === 'High'
+                              ? 'bg-amber-600 text-white shadow-xs'
+                              : 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
                       {urg}
@@ -730,252 +767,133 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
               </div>
             </div>
 
-            {/* Road Jurisdiction Selector & Live Authority Card */}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {language === 'sw' ? 'Kichwa cha tatizo' : 'Issue title'}
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Severe water pipe burst along Waiyaki Way"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {language === 'sw' ? 'Maelezo kamili' : 'Description'}
+              </label>
+              <textarea
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Describe the exact problem, duration, and impact on residents..."
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
+                required
+              />
+            </div>
+
+            {/* Road Jurisdiction Selector */}
             {isRoadCategory && (
-              <div className="p-4 rounded-2xl bg-teal-50/70 border border-teal-200/80 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-lg">🛣️</span>
-                    <div>
-                      <span className="text-xs font-black text-slate-900 block">
-                        {language === 'sw' ? 'Uteuzi wa Mamlaka ya Barabara Husika' : 'Road Jurisdiction & Responsible Authority'}
-                      </span>
-                      <span className="text-[11px] text-slate-600">
-                        {language === 'sw'
-                          ? 'Mamlaka ya KURA (Mijini), KeNHA (Barabara Kuu za Kitaifa/Bypass), au KeRRA (Mashambani)'
-                          : 'Under the Kenya Roads Act: Choose between KeNHA (Highways), KURA (Urban/City Roads), or KeRRA'}
-                      </span>
-                    </div>
-                  </div>
+              <div className="space-y-2.5 pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    {language === 'sw' ? 'Mamlaka ya barabara husika' : 'Road jurisdiction'}
+                  </span>
                   {roadJurisdiction === 'auto' && roadDetection && (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 border border-teal-300">
-                      🎯 Auto-Matched: {roadDetection.jurisdiction.toUpperCase()}
+                    <span className="text-[11px] text-slate-500">
+                      Matched to {roadDetection.jurisdiction.toUpperCase()} · {roadDetection.reason}
                     </span>
                   )}
                 </div>
 
-                {/* 4 Interactive Jurisdiction Buttons */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRoadJurisdiction('kenha');
-                      setSelectedAuthorityId('auth-nat-01');
-                    }}
-                    className={`p-2.5 rounded-xl text-left border transition-all ${
-                      (roadJurisdiction === 'kenha' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kenha'))
-                        ? 'bg-teal-700 text-white border-teal-700 shadow-sm ring-2 ring-teal-500/30'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-teal-300 hover:bg-teal-50/30'
-                    }`}
-                  >
-                    <div className="font-extrabold text-xs flex items-center justify-between">
-                      <span>🛣️ KeNHA</span>
-                      {(roadJurisdiction === 'kenha' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kenha')) && (
-                        <Check className="w-3.5 h-3.5 text-white" />
-                      )}
-                    </div>
-                    <div className={`text-[10px] mt-1 font-semibold ${
-                      (roadJurisdiction === 'kenha' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kenha')) ? 'text-teal-100' : 'text-slate-500'
-                    }`}>
-                      Highways &amp; Bypasses
-                    </div>
-                    <div className={`text-[9px] mt-0.5 leading-tight ${
-                      (roadJurisdiction === 'kenha' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kenha')) ? 'text-teal-200/80' : 'text-slate-400'
-                    }`}>
-                      Thika Rd, Waiyaki Way, Mombasa Rd, Bypasses
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRoadJurisdiction('kura');
-                      setSelectedAuthorityId('auth-nat-02');
-                    }}
-                    className={`p-2.5 rounded-xl text-left border transition-all ${
-                      (roadJurisdiction === 'kura' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kura'))
-                        ? 'bg-teal-700 text-white border-teal-700 shadow-sm ring-2 ring-teal-500/30'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-teal-300 hover:bg-teal-50/30'
-                    }`}
-                  >
-                    <div className="font-extrabold text-xs flex items-center justify-between">
-                      <span>🏙️ KURA</span>
-                      {(roadJurisdiction === 'kura' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kura')) && (
-                        <Check className="w-3.5 h-3.5 text-white" />
-                      )}
-                    </div>
-                    <div className={`text-[10px] mt-1 font-semibold ${
-                      (roadJurisdiction === 'kura' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kura')) ? 'text-teal-100' : 'text-slate-500'
-                    }`}>
-                      City Streets &amp; Urban Roads
-                    </div>
-                    <div className={`text-[9px] mt-0.5 leading-tight ${
-                      (roadJurisdiction === 'kura' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kura')) ? 'text-teal-200/80' : 'text-slate-400'
-                    }`}>
-                      CBD avenues, estate roads &amp; traffic signals
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRoadJurisdiction('kerra');
-                      setSelectedAuthorityId('auth-nat-03');
-                    }}
-                    className={`p-2.5 rounded-xl text-left border transition-all ${
-                      (roadJurisdiction === 'kerra' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kerra'))
-                        ? 'bg-teal-700 text-white border-teal-700 shadow-sm ring-2 ring-teal-500/30'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-teal-300 hover:bg-teal-50/30'
-                    }`}
-                  >
-                    <div className="font-extrabold text-xs flex items-center justify-between">
-                      <span>🌾 KeRRA</span>
-                      {(roadJurisdiction === 'kerra' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kerra')) && (
-                        <Check className="w-3.5 h-3.5 text-white" />
-                      )}
-                    </div>
-                    <div className={`text-[10px] mt-1 font-semibold ${
-                      (roadJurisdiction === 'kerra' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kerra')) ? 'text-teal-100' : 'text-slate-500'
-                    }`}>
-                      Rural &amp; Feeder Roads
-                    </div>
-                    <div className={`text-[9px] mt-0.5 leading-tight ${
-                      (roadJurisdiction === 'kerra' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'kerra')) ? 'text-teal-200/80' : 'text-slate-400'
-                    }`}>
-                      Constituency feeder roads &amp; rural links
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRoadJurisdiction('county');
-                      setSelectedAuthorityId('');
-                    }}
-                    className={`p-2.5 rounded-xl text-left border transition-all ${
-                      (roadJurisdiction === 'county' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'county'))
-                        ? 'bg-teal-700 text-white border-teal-700 shadow-sm ring-2 ring-teal-500/30'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-teal-300 hover:bg-teal-50/30'
-                    }`}
-                  >
-                    <div className="font-extrabold text-xs flex items-center justify-between">
-                      <span>🏛️ County Roads</span>
-                      {(roadJurisdiction === 'county' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'county')) && (
-                        <Check className="w-3.5 h-3.5 text-white" />
-                      )}
-                    </div>
-                    <div className={`text-[10px] mt-1 font-semibold ${
-                      (roadJurisdiction === 'county' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'county')) ? 'text-teal-100' : 'text-slate-500'
-                    }`}>
-                      Local Ward Public Works
-                    </div>
-                    <div className={`text-[9px] mt-0.5 leading-tight ${
-                      (roadJurisdiction === 'county' || (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === 'county')) ? 'text-teal-200/80' : 'text-slate-400'
-                    }`}>
-                      {county} County Public Works Dept
-                    </div>
-                  </button>
+                  {[
+                    { key: 'kenha' as const, authId: 'auth-nat-01', label: 'KeNHA', sub: 'Highways & bypasses' },
+                    { key: 'kura' as const, authId: 'auth-nat-02', label: 'KURA', sub: 'Urban & city roads' },
+                    { key: 'kerra' as const, authId: 'auth-nat-03', label: 'KeRRA', sub: 'Rural feeder roads' },
+                    { key: 'county' as const, authId: '', label: 'County Roads', sub: `${county} Public Works` }
+                  ].map((item) => {
+                    const active =
+                      roadJurisdiction === item.key ||
+                      (roadJurisdiction === 'auto' && roadDetection?.jurisdiction === item.key);
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => {
+                          setRoadJurisdiction(item.key);
+                          setSelectedAuthorityId(item.authId);
+                        }}
+                        className={`p-2.5 rounded-lg text-left border transition-colors ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold flex items-center justify-between">
+                          <span>{item.label}</span>
+                          {active && <Check className="w-3.5 h-3.5" />}
+                        </div>
+                        <div className={`text-[11px] mt-0.5 ${active ? 'text-slate-300' : 'text-slate-500'}`}>
+                          {item.sub}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
+            )}
 
-                {/* Intelligent Detection Hint */}
-                {roadDetection && (
-                  <div className="text-[11px] text-teal-900 bg-teal-100/80 px-3 py-1.5 rounded-xl flex items-center space-x-2 border border-teal-200">
-                    <Info className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                    <span>{roadDetection.reason}</span>
+            {/* Assigned Authority Summary */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-slate-500 font-medium">
+                    {language === 'sw' ? 'Mamlaka itakayopokea ripoti' : 'Assigned authority'}
                   </div>
+                  <div className="text-sm font-semibold text-slate-900 mt-0.5">
+                    {activeAuthority.name}
+                  </div>
+                  <div className="text-xs text-slate-600 mt-0.5">
+                    {activeAuthority.department} · {activeAuthority.level} mandate
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAuthorityPicker(!showAuthorityPicker)}
+                  className="text-xs font-medium text-teal-800 hover:underline shrink-0"
+                >
+                  {showAuthorityPicker
+                    ? (language === 'sw' ? 'Funga' : 'Close')
+                    : (language === 'sw' ? 'Badilisha' : 'Change')}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 pt-2 border-t border-slate-200/80">
+                <span>{activeAuthority.email}</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">{activeAuthority.phone}</span>
+                {!isRoadCategory && categoryGuidance.hotline && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">Hotline: {categoryGuidance.hotline}</span>
+                  </>
                 )}
               </div>
-            )}
 
-            {/* Category Statutory Authority Guidance Banner for Non-Road categories */}
-            {!isRoadCategory && (
-              <div className="p-3.5 rounded-2xl bg-teal-50/70 border border-teal-200/80 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-xl">{categoryGuidance.icon}</span>
-                    <div>
-                      <span className="text-xs font-black text-slate-900 block">
-                        {categoryGuidance.statutoryAgency}
-                      </span>
-                      <span className="text-[11px] text-teal-800 font-medium">
-                        {categoryGuidance.statutoryMandate}
-                      </span>
-                    </div>
-                  </div>
-                  <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-md bg-teal-100 text-teal-900 border border-teal-300 shrink-0 ml-2">
-                    Hotline: {categoryGuidance.hotline}
-                  </span>
-                </div>
-                <div className="text-[10px] text-slate-500 font-mono">
-                  Statutory Reference: {categoryGuidance.legalAct}
-                </div>
-              </div>
-            )}
-
-            {/* Target Authority Live Overview Card */}
-            <div className="bg-slate-900 text-white p-4 rounded-2xl border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                <div className="flex items-center space-x-2">
-                  <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-xs font-bold text-teal-300 flex items-center space-x-1.5">
-                    <Building2 className="w-4 h-4 text-teal-400" />
-                    <span>{language === 'sw' ? 'Mamlaka ya Serikali Itakayoshughulikia Kero Hii' : 'Assigned Statutory Authority'}</span>
-                  </span>
-                </div>
-                <div className="flex items-center space-x-2">
-                  <span className="text-[10px] font-bold bg-teal-800/80 text-teal-200 px-2 py-0.5 rounded-md border border-teal-600/40">
-                    {activeAuthority.level} Mandate
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowAuthorityPicker(!showAuthorityPicker)}
-                    className="text-[10px] font-bold text-amber-400 hover:text-amber-300 underline"
-                  >
-                    {showAuthorityPicker ? (language === 'sw' ? 'Funga Orodha' : 'Close Selector') : (language === 'sw' ? 'Badilisha Mamlaka' : 'Change Authority')}
-                  </button>
-                </div>
-              </div>
-
-              {/* Authority Details */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <div className="font-bold text-white text-sm flex items-center space-x-1.5">
-                    <span>{activeAuthority.name}</span>
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  </div>
-                  <div className="text-teal-200 text-xs mt-0.5 font-medium">{activeAuthority.department}</div>
-                  <div className="text-[11px] text-slate-400 mt-1 flex items-center space-x-1">
-                    <MapPin className="w-3 h-3 text-slate-500 shrink-0" />
-                    <span className="truncate">{activeAuthority.address || `${activeAuthority.county || 'Kenya'} Headquarters`}</span>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 text-[11px]">
-                  <div className="flex items-center space-x-2 text-slate-300 bg-slate-800/70 px-2.5 py-1.5 rounded-xl border border-slate-700/60">
-                    <Mail className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-                    <span className="truncate">{activeAuthority.email}</span>
-                  </div>
-                  <div className="flex items-center space-x-2 text-slate-300 bg-slate-800/70 px-2.5 py-1.5 rounded-xl border border-slate-700/60">
-                    <Phone className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-                    <span className="truncate">{activeAuthority.phone}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Authority Override Filter Dropdown */}
               {showAuthorityPicker && (
-                <div className="pt-2 border-t border-slate-800 space-y-2">
-                  <div className="text-[11px] text-slate-300 font-semibold">
-                    {language === 'sw' ? 'Chagua mamlaka maalum unayotaka kuripoti kero hii kwake:' : 'Select specific authority to route this complaint directly:'}
-                  </div>
+                <div className="pt-2 border-t border-slate-200 space-y-2">
                   <input
                     type="text"
                     value={authoritySearchFilter}
                     onChange={(e) => setAuthoritySearchFilter(e.target.value)}
                     placeholder="Search KeNHA, KURA, KeRRA, KPLC, NEMA, NCWSC, County..."
-                    className="w-full px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
                   />
-                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-800 bg-slate-950/90 rounded-xl border border-slate-800">
+                  <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 bg-white rounded-lg border border-slate-200">
                     {ALL_AUTHORITIES.filter(a =>
                       a.name.toLowerCase().includes(authoritySearchFilter.toLowerCase()) ||
                       a.department.toLowerCase().includes(authoritySearchFilter.toLowerCase()) ||
@@ -988,229 +906,196 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                           setSelectedAuthorityId(auth.id);
                           setShowAuthorityPicker(false);
                         }}
-                        className={`w-full text-left p-2 hover:bg-slate-800 transition-colors flex items-center justify-between text-xs ${
-                          activeAuthority.id === auth.id ? 'bg-slate-800/80 text-teal-300' : 'text-slate-200'
+                        className={`w-full text-left px-3 py-2 hover:bg-slate-50 transition-colors flex items-center justify-between text-xs ${
+                          activeAuthority.id === auth.id ? 'bg-slate-50 font-semibold text-teal-800' : 'text-slate-700'
                         }`}
                       >
                         <div>
-                          <div className="font-bold">{auth.name}</div>
-                          <div className="text-[10px] text-teal-400">{auth.department} ({auth.county || 'National'})</div>
+                          <div>{auth.name}</div>
+                          <div className="text-[11px] text-slate-500 font-normal">
+                            {auth.department} ({auth.county || 'National'})
+                          </div>
                         </div>
-                        {activeAuthority.id === auth.id && (
-                          <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                        )}
+                        {activeAuthority.id === auth.id && <Check className="w-4 h-4 text-teal-700 shrink-0" />}
                       </button>
                     ))}
                   </div>
                 </div>
               )}
             </div>
+
+            {/* Confidentiality Notice */}
             {['Sexual Assault & GBV', 'Child Abuse & Protection', 'Domestic Violence', 'Human Trafficking', 'Police Brutality & Extortion'].includes(category) && (
-              <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-start space-x-2.5">
-                <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-extrabold block text-red-900">
-                    🔒 {language === 'sw' ? 'Ripoti ya Siri (HAIWEKWI KWEUKE)' : 'Confidential Sensitive Report (NOT Public)'}
-                  </span>
-                  <p className="text-[11px] mt-0.5 leading-relaxed">
-                    {language === 'sw'
-                      ? 'Ripoti hii HAIWEKWI kweuke kwenye jukwaa la umma au ramani. Inatumwa moja kwa moja kwa idara za ulinzi (DCI Gender Desk, Childline 116, FIDA).'
-                      : 'This sensitive case will NOT be published to the live public board or map. It will be encrypted and routed directly to specialized protection units.'}
-                  </p>
-                </div>
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900">
+                <span className="font-semibold block">
+                  {language === 'sw' ? 'Ripoti ya siri (haiwekwi hadharani)' : 'Confidential report (not shown publicly)'}
+                </span>
+                <p className="text-[11px] text-red-800 mt-0.5 leading-relaxed">
+                  {language === 'sw'
+                    ? 'Ripoti hii haiwekwi kwenye daftari la umma. Inatumwa moja kwa moja kwa idara za ulinzi.'
+                    : 'This sensitive report will not appear on the public feed or map and is routed directly to protection desks.'}
+                </p>
               </div>
             )}
 
             {['Corruption & Graft', 'Bribery & Kickbacks', 'Procurement Fraud', 'Land Grabbing'].includes(category) && (
-              <div className="p-3.5 rounded-2xl bg-teal-50 border border-teal-200 text-xs text-teal-800 flex items-start space-x-2.5">
-                <ShieldAlert className="w-5 h-5 text-teal-600 shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-extrabold block text-teal-900">
-                    🛡️ {language === 'sw' ? 'Ufisadi (Jina Lako Linalindwa, Kesi Wazi)' : 'Corruption Whistleblower (Public Case, Identity Redacted)'}
-                  </span>
-                  <p className="text-[11px] mt-0.5 leading-relaxed">
-                    {language === 'sw'
-                      ? 'Maelezo yako ya kibinafsi YANAFICHWA kabisa, lakini KERO ITAWEKWA KWEUKE kwenye jukwaa ili raia na EACC wafuatilie.'
-                      : 'Your reporter details will be strictly HIDDEN/REDACTED. The case will be published publicly on the live feed for civic tracking and EACC oversight.'}
-                  </p>
-                </div>
+              <div className="p-3.5 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-800">
+                <span className="font-semibold block">
+                  {language === 'sw' ? 'Taarifa ya mfichua siri (jina linafichwa)' : 'Whistleblower protection (identity redacted)'}
+                </span>
+                <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                  {language === 'sw'
+                    ? 'Utambulisho wako unafichwa kabisa huku kesi ikifuatiliwa hadharani.'
+                    : 'Your personal identity is hidden while the case remains trackable on the public oversight feed.'}
+                </p>
               </div>
             )}
+          </section>
 
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Issue Title</label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Severe Water Pipe Burst along Waiyaki Way"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs bg-white text-slate-800 font-medium"
-                required
-              />
-            </div>
+          {/* Reporter Identity */}
+          <section className="space-y-3 pt-6 border-t border-slate-200">
+            <h3 className="text-sm font-semibold text-slate-900">
+              {language === 'sw' ? 'Maelezo ya mtoa ripoti' : 'Reporter details'}
+            </h3>
 
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Detailed Description</label>
-              <textarea
-                rows={3}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe the severity, duration, and safety hazards..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs bg-white text-slate-800"
-                required
-              />
-            </div>
-
-            {/* Reporter Identity Section */}
             {currentUser ? (
-              <div className="p-3 bg-teal-50/70 rounded-xl border border-teal-200 text-xs flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <User className="w-4 h-4 text-teal-700" />
-                  <span className="text-slate-700">
-                    {language === 'sw' ? 'Unaripoti kama:' : 'Reporting as:'}{' '}
-                    <strong className="text-slate-900 font-bold">{currentUser.name}</strong> ({currentUser.email})
+              <div className="px-3.5 py-2.5 bg-slate-50 rounded-lg border border-slate-200 text-xs flex items-center justify-between">
+                <div className="flex items-center gap-2 text-slate-700">
+                  <User className="w-4 h-4 text-slate-500" />
+                  <span>
+                    {language === 'sw' ? 'Unaripoti kama' : 'Submitting as'}{' '}
+                    <strong className="text-slate-900">{currentUser.name}</strong> ({currentUser.email})
                   </span>
                 </div>
-                <span className="text-[10px] text-teal-800 font-bold bg-teal-100 px-2 py-0.5 rounded border border-teal-300">
-                  Verified User
-                </span>
               </div>
             ) : (
               !isAnonymous && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    {language === 'sw' ? 'Jina Lako (Hiari - au acha wazi kama Mwananchi)' : 'Your Name (Optional - or leave blank to submit as Citizen Reporter)'}
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    {language === 'sw' ? 'Jina lako (hiari)' : 'Your name (optional)'}
                   </label>
                   <input
                     type="text"
                     value={customReporterName}
                     onChange={(e) => setCustomReporterName(e.target.value)}
-                    placeholder="e.g. John Kamau / Jane Wanjiru"
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-800"
+                    placeholder="e.g. John Kamau"
+                    className="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                   />
                 </div>
               )
             )}
 
-            <div className="flex items-center space-x-2 pt-1">
+            <label htmlFor="anonymous" className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 id="anonymous"
                 checked={isAnonymous}
                 onChange={(e) => setIsAnonymous(e.target.checked)}
-                className="w-4 h-4 rounded text-teal-600 focus:ring-teal-500 border-slate-300"
+                className="w-4 h-4 rounded text-teal-700 focus:ring-teal-600 border-slate-300"
               />
-              <label htmlFor="anonymous" className="text-xs font-semibold text-slate-700 cursor-pointer">
-                {language === 'sw' ? 'Wasilisha kama Raia Asiyejulikana (Bila Jina)' : 'Submit as Anonymous Citizen'}
-              </label>
-            </div>
-          </div>
+              <span>
+                {language === 'sw' ? 'Wasilisha bila kutaja jina' : 'Submit anonymously'}
+              </span>
+            </label>
+          </section>
 
-          {/* AI Run Button & Result Card */}
-          <div className="space-y-3 pt-4 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={handleRunAiAnalysis}
-              disabled={analyzingAi}
-              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs shadow-xs flex items-center justify-center space-x-2 transition-all"
-            >
-              {analyzingAi ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Analyzing with FixMyCountry AI Engine...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  <span>Run AI Severity Analysis &amp; Generate Formal Complaint</span>
-                </>
-              )}
-            </button>
-
-            {/* AI Analysis Card */}
-            {aiAnalysisResult && (
-              <div className="bg-amber-50/70 p-4 rounded-2xl border border-amber-200/80 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center space-x-1.5 text-xs font-bold text-amber-900">
-                    <Zap className="w-4 h-4 text-amber-600" />
-                    <span>AI Inspection Score: {Math.round(aiAnalysisResult.confidenceScore * 100)}% Confidence</span>
-                  </span>
-                  <span className="text-xs font-extrabold px-2 py-0.5 rounded bg-amber-200 text-amber-900">
-                    Severity {aiAnalysisResult.severityRating}/10
-                  </span>
-                </div>
-                <p className="text-xs text-amber-900/90 leading-relaxed font-medium">
-                  {aiAnalysisResult.summary}
+          {/* Optional Formal Complaint Letter Preview */}
+          <section className="space-y-3 pt-6 border-t border-slate-200">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {language === 'sw' ? 'Barua rasmi ya lalamiko (hiari)' : 'Formal complaint letter (optional)'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {language === 'sw' ? 'Tayarisha nakala ya barua ya Kiingereza na Kiswahili kabla ya kutuma.' : 'Prepare an English and Swahili complaint draft addressed to the assigned authority.'}
                 </p>
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {aiAnalysisResult.detectedObjects?.map((obj: string, i: number) => (
-                    <span key={i} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-amber-800 border border-amber-200">
-                      ✓ {obj}
-                    </span>
-                  ))}
-                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleRunAiAnalysis}
+                disabled={analyzingAi}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              >
+                {analyzingAi ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{language === 'sw' ? 'Inaandaa...' : 'Preparing...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <FileText className="w-3.5 h-3.5 text-slate-500" />
+                    <span>{language === 'sw' ? 'Andaa barua rasmi' : 'Draft formal letter'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {aiAnalysisResult && (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
+                <div className="font-medium text-slate-900">Assessment note</div>
+                <p className="leading-relaxed text-slate-600">{aiAnalysisResult.summary}</p>
               </div>
             )}
 
-            {/* Complaint Text Preview */}
             {complaintPreview && (
-              <div className="bg-slate-900 text-white p-4 rounded-2xl space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                  <span className="text-xs font-bold text-teal-400 flex items-center space-x-1">
-                    <FileText className="w-4 h-4" />
-                    <span>Generated Formal Complaint Preview</span>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-800">
+                    {language === 'sw' ? 'Nakala ya barua' : 'Complaint letter preview'}
                   </span>
-                  <div className="flex space-x-1">
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-md">
                     <button
                       type="button"
                       onClick={() => setActiveLangTab('en')}
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${activeLangTab === 'en' ? 'bg-teal-600 text-white' : 'bg-slate-800 text-slate-400'}`}
+                      className={`px-2 py-0.5 rounded text-[11px] font-medium ${activeLangTab === 'en' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
                     >
                       EN
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveLangTab('sw')}
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${activeLangTab === 'sw' ? 'bg-teal-600 text-white' : 'bg-slate-800 text-slate-400'}`}
+                      className={`px-2 py-0.5 rounded text-[11px] font-medium ${activeLangTab === 'sw' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
                     >
                       SW
                     </button>
                   </div>
                 </div>
-                <pre className="text-[11px] font-mono whitespace-pre-wrap leading-relaxed text-slate-300 max-h-40 overflow-y-auto p-2 bg-slate-950/80 rounded-xl">
+                <pre className="text-xs font-mono whitespace-pre-wrap leading-relaxed text-slate-700 max-h-44 overflow-y-auto p-3 bg-white rounded-lg border border-slate-200">
                   {activeLangTab === 'en' ? complaintPreview.en : complaintPreview.sw}
                 </pre>
               </div>
             )}
-          </div>
+          </section>
 
           {submitError && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center space-x-2">
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{submitError}</span>
             </div>
           )}
 
-          {/* Submit CTA */}
-          <div className="pt-4 border-t border-slate-100 flex items-center justify-end space-x-3">
+          {/* Footer Actions */}
+          <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
             <button
               type="button"
               onClick={onClose}
               disabled={submitting}
-              className="h-11 px-5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 flex items-center justify-center transition-colors disabled:opacity-50"
+              className="h-10 px-4 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 transition-colors disabled:opacity-50"
             >
-              Cancel
+              {language === 'sw' ? 'Ghairi' : 'Cancel'}
             </button>
             <button
               type="submit"
-              disabled={submitting}
-              className="h-11 px-6 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-teal-400 text-white text-xs font-bold shadow-md shadow-teal-700/20 flex items-center justify-center space-x-2 transition-all hover:scale-[1.01]"
+              disabled={submitting || uploadingMedia}
+              className="h-10 px-5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:bg-teal-400 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
-              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              {(submitting || uploadingMedia) && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>
-                {submitting
-                  ? (language === 'sw' ? 'Inawasilisha...' : 'Publishing...')
-                  : (language === 'sw' ? 'Wasilisha Ripoti Kwenye Daftari la Umma' : 'Submit Issue to Public Registry')}
+                {uploadingMedia
+                  ? (language === 'sw' ? 'Inaandaa picha...' : 'Processing media...')
+                  : submitting
+                    ? (language === 'sw' ? 'Inawasilisha...' : 'Publishing...')
+                    : (language === 'sw' ? 'Wasilisha Ripoti' : 'Submit Report')}
               </span>
             </button>
           </div>

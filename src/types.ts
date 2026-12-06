@@ -105,6 +105,9 @@ export interface ResolutionDetails {
   resolverNote: string;
   resolutionPhotoUrl: string;
   communityDisputed?: boolean;
+  aiVerified?: boolean;
+  aiConfidence?: number;
+  aiVerificationNote?: string;
 }
 
 export interface IssueReport {
