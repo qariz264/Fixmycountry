@@ -58,6 +58,7 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [urgency, setUrgency] = useState<'High' | 'Critical'>('Critical');
   const [submitting, setSubmitting] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
   const [submittedResult, setSubmittedResult] = useState<any | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -69,10 +70,12 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
 
     const remainingSlots = Math.max(0, 4 - uploadedMedia.length);
     if (remainingSlots === 0) {
+      setPortalError('Maximum of 4 evidence files allowed per report.');
       if (e.target) e.target.value = '';
       return;
     }
 
+    setPortalError(null);
     setUploadingMedia(true);
     try {
       const selected = (Array.from(files) as File[]).slice(0, remainingSlots);
@@ -81,8 +84,8 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
         try {
           const compressed = await compressImageFile(file);
           nextItems.push(compressed);
-        } catch (err) {
-          console.warn('Skipping oversized attachment:', err);
+        } catch (err: any) {
+          setPortalError(err?.message || 'Unable to process selected image. Please try a JPEG or PNG photo.');
         }
       }
       if (nextItems.length > 0) {
@@ -130,6 +133,7 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
     e.preventDefault();
     if (!title.trim() || !description.trim() || submitting || uploadingMedia) return;
 
+    setPortalError(null);
     setSubmitting(true);
     try {
       const urlCandidate = evidenceUrl.trim();
@@ -158,15 +162,24 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
       };
 
       const result = await onSubmitSensitiveReport(payload);
+      if (!result) {
+        setPortalError(
+          isSw
+            ? 'Imeshindwa kuhifadhi ripoti. Tafadhali jaribu tena au punguza ukubwa wa picha.'
+            : 'Failed to save report. Please try again or use smaller photos.'
+        );
+        return;
+      }
       setSubmittedResult(result);
-      // Reset
+      // Reset only after confirmed persistence
       setTitle('');
       setDescription('');
       setTown('');
       setEvidenceUrl('');
       setUploadedMedia([]);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error submitting sensitive report:', err);
+      setPortalError(err?.message || 'Failed to save report. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -599,6 +612,12 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
                   />
                 </div>
               </div>
+
+              {portalError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-medium">
+                  {portalError}
+                </div>
+              )}
 
               {/* Submit CTA */}
               <div className="pt-2 flex items-center justify-between border-t border-slate-200">

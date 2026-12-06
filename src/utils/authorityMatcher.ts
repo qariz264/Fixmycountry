@@ -554,21 +554,20 @@ export function getCategoryAuthorityGuidance(
   }
 }
 
-// 3-day Auto-Delete logic for Resolved cases
-const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
+// 3-day Auto-Delete policy applies strictly to Resolved/Closed cases after resolution
+export const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
+
+export function isResolvedReportExpired(report: any, now = Date.now()): boolean {
+  if (report?.status !== 'Resolved' && report?.status !== 'Closed') {
+    return false;
+  }
+  const timestampSource = report?.resolutionDetails?.resolvedAt || report?.updatedAt;
+  if (!timestampSource) return false;
+  const resolvedTimestamp = new Date(timestampSource).getTime();
+  return Number.isFinite(resolvedTimestamp) && (now - resolvedTimestamp) > THREE_DAYS_MS;
+}
 
 export function filterActiveReports(reports: any[]): any[] {
   const now = Date.now();
-  return reports.filter(report => {
-    if (report.status === 'Resolved' || report.status === 'Closed') {
-      const resolvedTimestamp = report.resolutionDetails?.resolvedAt
-        ? new Date(report.resolutionDetails.resolvedAt).getTime()
-        : new Date(report.updatedAt).getTime();
-
-      if (!isNaN(resolvedTimestamp) && (now - resolvedTimestamp) > THREE_DAYS_MS) {
-        return false; // Auto-deleted after 3 days of resolving
-      }
-    }
-    return true;
-  });
+  return reports.filter((report) => !isResolvedReportExpired(report, now));
 }

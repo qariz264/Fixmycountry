@@ -3,7 +3,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  getDocsFromServer,
+  getDocs,
+  getDocsFromCache,
   limit,
   onSnapshot,
   query,
@@ -13,7 +14,7 @@ import {
   updateDoc,
   where
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase';
 import {
   AiAnalysisResult,
   AuthorityInfo,
@@ -27,7 +28,7 @@ import {
   UrgencyLevel,
   UserProfile
 } from '../types';
-import { filterActiveReports, getAuthorityForCategory } from './authorityMatcher';
+import { filterActiveReports, getAuthorityForCategory, isResolvedReportExpired } from './authorityMatcher';
 import {
   compressSinglePhotoForFirestore,
   DEFAULT_REPORT_PHOTO_FALLBACK,
@@ -272,18 +273,54 @@ export function isDiagnosticTestReport(docId: string): boolean {
   );
 }
 
+const REPORTS_SNAPSHOT_CACHE_KEY = 'fmc_cached_reports_v1';
+
+export function saveReportsSnapshotCache(reports: IssueReport[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const trimmed = reports.slice(0, 30);
+    window.localStorage.setItem(REPORTS_SNAPSHOT_CACHE_KEY, JSON.stringify(trimmed));
+  } catch {
+    try {
+      window.localStorage.setItem(REPORTS_SNAPSHOT_CACHE_KEY, JSON.stringify(reports.slice(0, 10)));
+    } catch {
+      // Ignore storage quota limitations
+    }
+  }
+}
+
+export function loadReportsSnapshotCache(): IssueReport[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(REPORTS_SNAPSHOT_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const active = filterActiveReports(
+      parsed.filter((item): item is IssueReport => Boolean(item && typeof item.id === 'string' && !isDiagnosticTestReport(item.id)))
+    ) as IssueReport[];
+    active.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return active;
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Real-time subscription to ALL public civic reports across all users & devices.
+ * Real-time subscription to public civic reports across all users & devices.
+ * Bounded to 50 recent public reports and backed by IndexedDB + local snapshot cache
+ * to minimize Firestore read units on the free tier.
  */
 export function subscribeToPublicReports(
   onReports: (reports: IssueReport[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  onExpiredResolvedFound?: (expiredIds: string[]) => void
 ): () => void {
   const reportsPath = 'reports';
   const q = query(
     collection(db, reportsPath),
     where('isConfidential', '==', false),
-    limit(200)
+    limit(50)
   );
 
   return onSnapshot(
@@ -292,13 +329,27 @@ export function subscribeToPublicReports(
       const loaded = snapshot.docs
         .filter((d) => !isDiagnosticTestReport(d.id))
         .map((d) => mapDocToIssueReport(d.data(), d.id));
+      const now = Date.now();
+      const expiredIds = loaded
+        .filter((r) => isResolvedReportExpired(r, now))
+        .map((r) => r.id);
+      if (expiredIds.length > 0 && onExpiredResolvedFound) {
+        onExpiredResolvedFound(expiredIds);
+      }
       const active = filterActiveReports(loaded) as IssueReport[];
       active.sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
+      saveReportsSnapshotCache(active);
       onReports(active);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        if (onError) {
+          onError(error instanceof Error ? error : new Error(String(error)));
+        }
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, reportsPath);
       } catch (wrapped) {
@@ -315,10 +366,10 @@ export async function fetchPublicReportsFromFirestore(): Promise<IssueReport[]> 
   const q = query(
     collection(db, reportsPath),
     where('isConfidential', '==', false),
-    limit(200)
+    limit(50)
   );
   try {
-    const snapshot = await getDocsFromServer(q);
+    const snapshot = await getDocs(q);
     const loaded = snapshot.docs
       .filter((d) => !isDiagnosticTestReport(d.id))
       .map((d) => mapDocToIssueReport(d.data(), d.id));
@@ -326,10 +377,48 @@ export async function fetchPublicReportsFromFirestore(): Promise<IssueReport[]> 
     active.sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
+    saveReportsSnapshotCache(active);
     return active;
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      try {
+        const cachedSnap = await getDocsFromCache(q);
+        if (!cachedSnap.empty) {
+          const loaded = cachedSnap.docs
+            .filter((d) => !isDiagnosticTestReport(d.id))
+            .map((d) => mapDocToIssueReport(d.data(), d.id));
+          const active = filterActiveReports(loaded) as IssueReport[];
+          active.sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          saveReportsSnapshotCache(active);
+          return active;
+        }
+      } catch {
+        // Fall through to local snapshot cache
+      }
+      const snapshotCached = loadReportsSnapshotCache();
+      if (snapshotCached.length > 0) {
+        return snapshotCached;
+      }
+      throw error instanceof Error ? error : new Error(String(error));
+    }
     handleFirestoreError(error, OperationType.LIST, reportsPath);
   }
+}
+
+export async function purgeExpiredResolvedReportsInFirestore(reportIds: string[]): Promise<string[]> {
+  const deleted: string[] = [];
+  for (const id of reportIds) {
+    if (!id) continue;
+    try {
+      await deleteDoc(doc(db, 'reports', id));
+      deleted.push(id);
+    } catch {
+      // Only authenticated admin can delete from Firestore; non-admin sessions skip cleanly.
+    }
+  }
+  return deleted;
 }
 
 /**
@@ -627,7 +716,7 @@ export async function resolveReportInFirestore(
   const cleanPhoto = await compressSinglePhotoForFirestore(
     trimmedPhoto,
     '',
-    240_000
+    110_000
   );
   if (!isUploadedRasterDataImage(cleanPhoto)) {
     throw new Error('The uploaded resolution photo could not be processed. Please choose a clear JPEG or PNG photo.');
@@ -711,7 +800,7 @@ export async function updateReportStatusInFirestore(
     const cleanPhoto = await compressSinglePhotoForFirestore(
       trimmedPhoto,
       '',
-      240_000
+      110_000
     );
     if (!isUploadedRasterDataImage(cleanPhoto)) {
       throw new Error('The uploaded resolution photo could not be processed. Please choose a clear JPEG or PNG photo.');

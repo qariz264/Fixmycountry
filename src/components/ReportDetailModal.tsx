@@ -321,6 +321,10 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
                   </div>
                 )}
 
+                <p className="text-[11px] text-slate-500">
+                  Resolved case photos remain visible for 3 days after resolution unless removed earlier by an administrator.
+                </p>
+
                 {report.photos.length > 1 && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {report.photos.slice(1).map((p, idx) => (

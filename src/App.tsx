@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, isFirestoreQuotaError } from './firebase';
 import { Header } from './components/Header';
 import { LandingPage } from './components/LandingPage';
 import { PublicFeed } from './components/PublicFeed';
@@ -25,6 +27,9 @@ import {
   resolveReportInFirestore,
   updateReportStatusInFirestore,
   deleteReportInFirestore,
+  purgeExpiredResolvedReportsInFirestore,
+  loadReportsSnapshotCache,
+  saveReportsSnapshotCache,
   ResolutionAiVerificationInput
 } from './utils/firestoreReports';
 
@@ -82,7 +87,10 @@ export default function App() {
   };
 
   // Data State (synced live across all users & devices via Firestore)
-  const [reports, setReports] = useState<IssueReport[]>(INITIAL_REPORTS);
+  const [reports, setReports] = useState<IssueReport[]>(() => {
+    const cached = loadReportsSnapshotCache();
+    return cached.length > 0 ? cached : INITIAL_REPORTS;
+  });
   const [authorities, setAuthorities] = useState<AuthorityInfo[]>(INITIAL_AUTHORITIES);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
 
@@ -102,8 +110,32 @@ export default function App() {
     document.documentElement.classList.remove('dark');
   }, []);
 
+  const purgedExpiredIdsRef = useRef<Set<string>>(new Set());
+  const pendingExpiredIdsRef = useRef<string[]>([]);
+
   // Subscribe to Public Reports in Firestore (real-time across all users/devices)
   useEffect(() => {
+    const attemptAdminPurge = (candidateIds: string[]) => {
+      const user = auth.currentUser;
+      if (
+        !user ||
+        user.email?.toLowerCase() !== 'stephenkariuki955@gmail.com' ||
+        !user.emailVerified
+      ) {
+        return;
+      }
+      const toDelete = candidateIds.filter((id) => !purgedExpiredIdsRef.current.has(id));
+      if (toDelete.length === 0) return;
+      toDelete.forEach((id) => purgedExpiredIdsRef.current.add(id));
+      purgeExpiredResolvedReportsInFirestore(toDelete).catch(() => {});
+    };
+
+    const unsubscribeAuth = onAuthStateChanged(auth, () => {
+      if (pendingExpiredIdsRef.current.length > 0) {
+        attemptAdminPurge(pendingExpiredIdsRef.current);
+      }
+    });
+
     const unsubscribe = subscribeToPublicReports(
       (liveReports) => {
         setReports(liveReports);
@@ -114,8 +146,22 @@ export default function App() {
         setSyncError(null);
       },
       (err) => {
+        if (isFirestoreQuotaError(err)) {
+          const cached = loadReportsSnapshotCache();
+          if (cached.length > 0) {
+            setReports((prev) => (prev.length > 0 ? prev : cached));
+          }
+          setSyncError(
+            'Cloud database daily free read quota has been reached (resets at midnight Pacific). Showing locally cached reports where available.'
+          );
+          return;
+        }
         console.error('Live report sync error:', err);
         setSyncError('Unable to sync live reports right now. Please check your connection.');
+      },
+      (expiredIds) => {
+        pendingExpiredIdsRef.current = expiredIds;
+        attemptAdminPurge(expiredIds);
       }
     );
 
@@ -128,7 +174,10 @@ export default function App() {
       })
       .catch(() => {});
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribeAuth();
+      unsubscribe();
+    };
   }, []);
 
   // Handle Dark Mode Toggle (Forces Light Mode)
@@ -148,6 +197,12 @@ export default function App() {
       setLastSyncedAt(new Date());
       setSyncError(null);
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        setSyncError(
+          'Cloud database daily free read quota has been reached (resets at midnight Pacific). Showing locally cached reports where available.'
+        );
+        return;
+      }
       console.error('Manual report sync error:', err);
       setSyncError('Unable to sync live reports right now. Please check your connection.');
     }
@@ -157,7 +212,11 @@ export default function App() {
   const handleCreateReport = async (reportData: Partial<IssueReport>): Promise<IssueReport> => {
     const created = await createReportInFirestore(reportData, currentUser);
     if (!created.isConfidential) {
-      setReports((prev) => (prev.some((r) => r.id === created.id) ? prev : [created, ...prev]));
+      setReports((prev) => {
+        const next = prev.some((r) => r.id === created.id) ? prev : [created, ...prev];
+        saveReportsSnapshotCache(next);
+        return next;
+      });
       setLastSyncedAt(new Date());
     }
     return created;
@@ -246,11 +305,13 @@ export default function App() {
         'Original Reporter',
         aiVerification
       );
-      setReports((prev) =>
-        prev.map((r) =>
-          r.id === reportId ? { ...r, status: 'Resolved', resolutionDetails, timeline } : r
-        )
-      );
+      setReports((prev) => {
+        const next = prev.map((r) =>
+          r.id === reportId ? { ...r, status: 'Resolved' as const, resolutionDetails, timeline } : r
+        );
+        saveReportsSnapshotCache(next);
+        return next;
+      });
       if (selectedReportDetail?.id === reportId) {
         setSelectedReportDetail((prev) =>
           prev ? { ...prev, status: 'Resolved', resolutionDetails, timeline } : null
@@ -258,8 +319,12 @@ export default function App() {
       }
       setLastSyncedAt(new Date());
     } catch (err) {
-      console.error('Failed to resolve report:', err);
-      setSyncError('Unable to mark report as resolved. Please ensure the uploaded photo passes AI verification.');
+      if (isFirestoreQuotaError(err)) {
+        setSyncError('Cloud database daily free quota has been reached (resets at midnight Pacific).');
+      } else {
+        console.error('Failed to resolve report:', err);
+        setSyncError('Unable to mark report as resolved. Please ensure the uploaded photo passes AI verification.');
+      }
       throw err;
     }
   };
@@ -290,7 +355,11 @@ export default function App() {
   const handleDeleteReport = async (reportId: string) => {
     try {
       await deleteReportInFirestore(reportId);
-      setReports((prev) => prev.filter((r) => r.id !== reportId));
+      setReports((prev) => {
+        const next = prev.filter((r) => r.id !== reportId);
+        saveReportsSnapshotCache(next);
+        return next;
+      });
       if (selectedReportDetail?.id === reportId) {
         setSelectedReportDetail(null);
       }
