@@ -14,6 +14,8 @@ import { ReportDetailModal } from './components/ReportDetailModal';
 import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { AuthModal } from './components/AuthModal';
 import { SupportModal } from './components/SupportModal';
+import { AboutPage } from './components/AboutPage';
+import { TermsPage } from './components/TermsPage';
 
 import { IssueReport, AuthorityInfo, UserProfile } from './types';
 import { INITIAL_REPORTS, INITIAL_AUTHORITIES } from './data/initialData';
@@ -48,6 +50,12 @@ function getOrCreateBrowserActorId(): string {
 export default function App() {
   // Navigation State
   const [activeTab, setActiveTab] = useState<string>('home');
+  const navigateToTab = (tab: string) => {
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
   const [language, setLanguage] = useState<'en' | 'sw'>('en');
   const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => {
@@ -387,7 +395,7 @@ export default function App() {
       {/* Top Header & Navigation */}
       <Header
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={navigateToTab}
         language={language}
         setLanguage={setLanguage}
         openReportModal={() => setIsReportModalOpen(true)}
@@ -480,6 +488,21 @@ export default function App() {
             language={language}
           />
         )}
+
+        {activeTab === 'about' && (
+          <AboutPage
+            language={language}
+            onNavigate={navigateToTab}
+            openReportModal={() => setIsReportModalOpen(true)}
+          />
+        )}
+
+        {activeTab === 'terms' && (
+          <TermsPage
+            language={language}
+            onNavigate={navigateToTab}
+          />
+        )}
       </main>
 
       {/* Modals & AI Assistant Floating Drawer */}
@@ -528,27 +551,35 @@ export default function App() {
             </span>
             <span>— Citizen Civic Engagement Engine &amp; Public Transparency Registry.</span>
           </div>
-          <div className="flex items-center space-x-4 font-semibold text-slate-700">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 font-semibold text-slate-700">
             <button
               onClick={() => setIsSupportModalOpen(true)}
-              className="text-amber-700 hover:underline font-bold flex items-center space-x-1"
+              className="text-amber-700 hover:underline font-bold flex items-center space-x-1 whitespace-nowrap"
             >
-              <span>Support Us 💛</span>
+              <span>{language === 'sw' ? 'Tusaidie 💛' : 'Support Us 💛'}</span>
             </button>
-            <span>•</span>
-            <button onClick={() => setActiveTab('directory')} className="hover:underline">
-              Authority Directory
+            <span aria-hidden="true">·</span>
+            <button onClick={() => navigateToTab('about')} className="hover:underline whitespace-nowrap">
+              {language === 'sw' ? 'Kuhusu Sisi' : 'About Us'}
             </button>
-            <span>•</span>
-            <button onClick={() => setActiveTab('analytics')} className="hover:underline">
-              Civic Analytics
+            <span aria-hidden="true">·</span>
+            <button onClick={() => navigateToTab('terms')} className="hover:underline whitespace-nowrap">
+              {language === 'sw' ? 'Masharti na Vigezo' : 'Terms & Conditions'}
+            </button>
+            <span aria-hidden="true">·</span>
+            <button onClick={() => navigateToTab('directory')} className="hover:underline whitespace-nowrap">
+              {language === 'sw' ? 'Mamlaka' : 'Authority Directory'}
+            </button>
+            <span aria-hidden="true">·</span>
+            <button onClick={() => navigateToTab('analytics')} className="hover:underline whitespace-nowrap">
+              {language === 'sw' ? 'Takwimu' : 'Civic Analytics'}
             </button>
             {isAdmin && (
               <>
-                <span>•</span>
+                <span aria-hidden="true">·</span>
                 <button
-                  onClick={() => setActiveTab('admin')}
-                  className="text-teal-700 font-bold hover:underline"
+                  onClick={() => navigateToTab('admin')}
+                  className="text-teal-700 font-bold hover:underline whitespace-nowrap"
                 >
                   Admin Moderation
                 </button>

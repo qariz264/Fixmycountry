@@ -58,6 +58,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'map', label: language === 'sw' ? 'Ramani' : 'Interactive Map' },
     { id: 'directory', label: language === 'sw' ? 'Mamlaka' : 'Authority Directory' },
     { id: 'analytics', label: language === 'sw' ? 'Takwimu' : 'Analytics' },
+    { id: 'about', label: language === 'sw' ? 'Kuhusu Sisi' : 'About Us' },
     ...(isAdmin ? [{ id: 'admin', label: language === 'sw' ? 'Usimamizi' : 'Admin Panel' }] : []),
   ];
 
@@ -89,7 +90,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`h-9 px-3 flex items-center justify-center rounded-lg text-xs font-bold transition-all ${
+                className={`h-9 px-2.5 flex items-center justify-center rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
                   activeTab === item.id
                     ? 'bg-teal-50 text-teal-800 border border-teal-200/60'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -204,6 +205,19 @@ export const Header: React.FC<HeaderProps> = ({
               {item.label}
             </button>
           ))}
+          <button
+            onClick={() => {
+              setActiveTab('terms');
+              setMobileMenuOpen(false);
+            }}
+            className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold ${
+              activeTab === 'terms'
+                ? 'bg-teal-50 text-teal-800 font-bold border border-teal-200/60'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {language === 'sw' ? 'Masharti na Vigezo' : 'Terms & Conditions'}
+          </button>
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
             <button
               onClick={() => setLanguage(language === 'en' ? 'sw' : 'en')}
