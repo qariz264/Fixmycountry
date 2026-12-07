@@ -118,6 +118,8 @@ async function testConnection() {
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
+    } else if (typeof window !== 'undefined') {
+      window.sessionStorage?.setItem('fmc_fb_tested', '1');
     }
   }
 }

@@ -15,6 +15,8 @@ interface PublicFeedProps {
   toggleBookmark: (reportId: string, e: React.MouseEvent) => void;
   language: 'en' | 'sw';
   openReportModal: () => void;
+  hasMoreReports?: boolean;
+  onLoadMoreReports?: () => Promise<void>;
 }
 
 export const PublicFeed: React.FC<PublicFeedProps> = ({
@@ -24,8 +26,11 @@ export const PublicFeed: React.FC<PublicFeedProps> = ({
   bookmarkedIds,
   toggleBookmark,
   language,
-  openReportModal
+  openReportModal,
+  hasMoreReports = false,
+  onLoadMoreReports
 }) => {
+  const [loadingMore, setLoadingMore] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCounty, setSelectedCounty] = useState('All');
   const [selectedCategory, setSelectedCategory] = useState('All');
@@ -249,21 +254,45 @@ export const PublicFeed: React.FC<PublicFeedProps> = ({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredReports.map((report) => (
-            <ReportCard
-              key={report.id}
-              report={report}
-              onOpenDetail={openReportDetail}
-              onToggleAffected={toggleAffected}
-              isBookmarked={bookmarkedIds.includes(report.id)}
-              onToggleBookmark={toggleBookmark}
-              onShare={handleShare}
-              language={language}
-              showViews={true}
-            />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filteredReports.map((report) => (
+              <ReportCard
+                key={report.id}
+                report={report}
+                onOpenDetail={openReportDetail}
+                onToggleAffected={toggleAffected}
+                isBookmarked={bookmarkedIds.includes(report.id)}
+                onToggleBookmark={toggleBookmark}
+                onShare={handleShare}
+                language={language}
+                showViews={true}
+              />
+            ))}
+          </div>
+
+          {hasMoreReports && onLoadMoreReports && (
+            <div className="flex justify-center pt-4">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={async () => {
+                  setLoadingMore(true);
+                  try {
+                    await onLoadMoreReports();
+                  } finally {
+                    setLoadingMore(false);
+                  }
+                }}
+                className="px-6 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                {loadingMore
+                  ? (language === 'sw' ? 'Inapakia...' : 'Loading older reports...')
+                  : (language === 'sw' ? 'Pakia Ripoti za Zamani' : 'Load Older Reports')}
+              </button>
+            </div>
+          )}
+        </>
       )}
 
     </div>

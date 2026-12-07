@@ -1,9 +1,11 @@
 import express from 'express';
 import crypto from 'crypto';
+import fs from 'fs';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { INITIAL_AUTHORITIES, INITIAL_REPORTS } from '../data/initialData.js';
 import { getAuthorityForCategory } from '../utils/authorityMatcher.js';
-import { IssueReport, AuthorityInfo } from '../types.js';
+import { IssueReport, AuthorityInfo, AnalyticsStats } from '../types.js';
+import { computeAnalyticsStats } from '../utils/analytics.js';
 
 // Candidate Resend API keys and sender resolution
 function getCandidateResendApiKeys(): string[] {
@@ -1109,111 +1111,268 @@ apiApp.get('/api/authorities', (req, res) => {
   res.json(authoritiesStore);
 });
 
+const ADMIN_EMAIL = 'stephenkariuki955@gmail.com';
+const FIREBASE_PROJECT_ID = 'mesmerizing-xenolalia-9sjh2';
+const PUBLIC_STATS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const PUBLIC_STATS_FILE_PATH = '/tmp/fmc_public_stats.json';
+const ADMIN_STATS_REFRESH_COOLDOWN_MS = 15 * 1000; // 15 seconds rate limit
+
+interface ServerCachedAnalytics {
+  stats: AnalyticsStats;
+  lastUpdated: string;
+  source: 'server-cache' | 'admin-refresh';
+  updatedBy?: string;
+}
+
+function isValidAnalyticsStatsPayload(val: unknown): val is AnalyticsStats {
+  if (!val || typeof val !== 'object') return false;
+  const obj = val as Record<string, unknown>;
+  return (
+    typeof obj.totalReports === 'number' &&
+    Number.isFinite(obj.totalReports) &&
+    obj.totalReports >= 0 &&
+    typeof obj.reportsSent === 'number' &&
+    Number.isFinite(obj.reportsSent) &&
+    typeof obj.reportsResolved === 'number' &&
+    Number.isFinite(obj.reportsResolved) &&
+    typeof obj.countiesCovered === 'number' &&
+    Number.isFinite(obj.countiesCovered) &&
+    typeof obj.activeUsers === 'number' &&
+    Number.isFinite(obj.activeUsers) &&
+    typeof obj.avgResolutionDays === 'number' &&
+    Number.isFinite(obj.avgResolutionDays) &&
+    typeof obj.resolutionRatePercent === 'number' &&
+    Number.isFinite(obj.resolutionRatePercent) &&
+    Array.isArray(obj.topCounties) &&
+    Array.isArray(obj.categoryBreakdown) &&
+    Array.isArray(obj.authorityRankings)
+  );
+}
+
+function loadPersistedPublicStats(): ServerCachedAnalytics | null {
+  try {
+    if (!fs.existsSync(PUBLIC_STATS_FILE_PATH)) return null;
+    const raw = fs.readFileSync(PUBLIC_STATS_FILE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.lastUpdated === 'string' &&
+      Number.isFinite(Date.parse(parsed.lastUpdated)) &&
+      isValidAnalyticsStatsPayload(parsed.stats)
+    ) {
+      return {
+        stats: parsed.stats,
+        lastUpdated: parsed.lastUpdated,
+        source: parsed.source === 'admin-refresh' ? 'admin-refresh' : 'server-cache',
+        updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : undefined
+      };
+    }
+  } catch {
+    // Ignore corrupt or unavailable /tmp file
+  }
+  return null;
+}
+
+function persistPublicStatsToDisk(snapshot: ServerCachedAnalytics): void {
+  try {
+    fs.writeFileSync(PUBLIC_STATS_FILE_PATH, JSON.stringify(snapshot), 'utf8');
+  } catch {
+    // Ignore read-only filesystem limitations if any
+  }
+}
+
+let cachedPublicStats: ServerCachedAnalytics | null = loadPersistedPublicStats();
+let lastAdminStatsRefreshMs = 0;
+
+// Google x509 public certificate cache for verifying Firebase ID tokens without firebase-admin
+let cachedGoogleCerts: Record<string, string> = {};
+let cachedGoogleCertsExpiresAt = 0;
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (now < cachedGoogleCertsExpiresAt && Object.keys(cachedGoogleCerts).length > 0) {
+    return cachedGoogleCerts;
+  }
+
+  const response = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!response.ok) {
+    throw new Error(`Unable to fetch Firebase verification certificates (${response.status}).`);
+  }
+  const certs = (await response.json()) as Record<string, string>;
+  const cacheControl = response.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  cachedGoogleCerts = certs;
+  cachedGoogleCertsExpiresAt = now + Math.max(60, maxAgeSec) * 1000;
+  return certs;
+}
+
+async function verifyFirebaseAdminIdToken(
+  idToken: string
+): Promise<{ valid: boolean; email?: string; error?: string }> {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) {
+      return { valid: false, error: 'Malformed authorization token.' };
+    }
+
+    const [encodedHeader, encodedPayload, encodedSignature] = parts;
+    let header: any;
+    let payload: any;
+    try {
+      header = JSON.parse(Buffer.from(encodedHeader, 'base64url').toString('utf8'));
+      payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+    } catch {
+      return { valid: false, error: 'Malformed authorization token.' };
+    }
+
+    if (!header || header.alg !== 'RS256' || typeof header.kid !== 'string') {
+      return { valid: false, error: 'Unsupported token signing algorithm.' };
+    }
+
+    const certs = await getGooglePublicCerts();
+    const certPem = certs[header.kid];
+    if (!certPem) {
+      return { valid: false, error: 'Unknown signing key identifier.' };
+    }
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${encodedHeader}.${encodedPayload}`);
+    verifier.end();
+
+    const signatureValid = verifier.verify(certPem, Buffer.from(encodedSignature, 'base64url'));
+    if (!signatureValid) {
+      return { valid: false, error: 'Invalid token signature.' };
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.aud !== FIREBASE_PROJECT_ID) {
+      return { valid: false, error: 'Token audience mismatch.' };
+    }
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
+      return { valid: false, error: 'Token issuer mismatch.' };
+    }
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+      return { valid: false, error: 'Admin session token has expired. Please sign in again.' };
+    }
+    if (typeof payload.sub !== 'string' || !payload.sub) {
+      return { valid: false, error: 'Missing token subject.' };
+    }
+
+    const tokenEmail = typeof payload.email === 'string' ? payload.email.toLowerCase() : '';
+    if (tokenEmail !== ADMIN_EMAIL || payload.email_verified !== true) {
+      return { valid: false, error: 'Restricted: Verified administrator privileges required.' };
+    }
+
+    return { valid: true, email: tokenEmail };
+  } catch (err: any) {
+    return { valid: false, error: err?.message || 'Failed to verify administrator token.' };
+  }
+}
+
+apiApp.get('/api/public-stats', (req, res) => {
+  res.setHeader(
+    'Cache-Control',
+    'public, max-age=300, s-maxage=86400, stale-while-revalidate=86400'
+  );
+
+  if (!cachedPublicStats) {
+    return res.json({
+      available: false,
+      stats: null,
+      lastUpdated: null,
+      isFresh: false,
+      ttlMs: PUBLIC_STATS_CACHE_TTL_MS
+    });
+  }
+
+  const updatedMs = Date.parse(cachedPublicStats.lastUpdated);
+  const isFresh = Number.isFinite(updatedMs) && Date.now() - updatedMs < PUBLIC_STATS_CACHE_TTL_MS;
+
+  return res.json({
+    available: true,
+    stats: cachedPublicStats.stats,
+    lastUpdated: cachedPublicStats.lastUpdated,
+    source: cachedPublicStats.source,
+    isFresh,
+    ttlMs: PUBLIC_STATS_CACHE_TTL_MS
+  });
+});
+
+apiApp.post('/api/admin/refresh-stats', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    return res.status(401).json({ error: 'Administrator authentication token is required.' });
+  }
+
+  const authCheck = await verifyFirebaseAdminIdToken(match[1].trim());
+  if (!authCheck.valid) {
+    return res.status(403).json({ error: authCheck.error || 'Forbidden.' });
+  }
+
+  const now = Date.now();
+  if (now - lastAdminStatsRefreshMs < ADMIN_STATS_REFRESH_COOLDOWN_MS) {
+    const retryAfterSec = Math.ceil(
+      (ADMIN_STATS_REFRESH_COOLDOWN_MS - (now - lastAdminStatsRefreshMs)) / 1000
+    );
+    res.setHeader('Retry-After', String(retryAfterSec));
+    return res.status(429).json({
+      error: `Please wait ${retryAfterSec}s before requesting another live statistics refresh.`
+    });
+  }
+
+  const { stats, lastUpdated } = req.body || {};
+  if (!isValidAnalyticsStatsPayload(stats)) {
+    return res.status(400).json({ error: 'Invalid analytics statistics payload.' });
+  }
+
+  // Never overwrite previously valid non-empty cached statistics with empty zeros
+  if (cachedPublicStats && cachedPublicStats.stats.totalReports > 0 && stats.totalReports === 0) {
+    return res.json({
+      stats: cachedPublicStats.stats,
+      lastUpdated: cachedPublicStats.lastUpdated,
+      source: cachedPublicStats.source,
+      preservedPrevious: true
+    });
+  }
+
+  const cleanTimestamp =
+    typeof lastUpdated === 'string' && Number.isFinite(Date.parse(lastUpdated))
+      ? new Date(lastUpdated).toISOString()
+      : new Date().toISOString();
+
+  const snapshot: ServerCachedAnalytics = {
+    stats,
+    lastUpdated: cleanTimestamp,
+    source: 'admin-refresh',
+    updatedBy: authCheck.email
+  };
+
+  cachedPublicStats = snapshot;
+  lastAdminStatsRefreshMs = now;
+  persistPublicStatsToDisk(snapshot);
+
+  return res.json({
+    stats: snapshot.stats,
+    lastUpdated: snapshot.lastUpdated,
+    source: snapshot.source
+  });
+});
+
 apiApp.get('/api/analytics', (req, res) => {
-  const total = reportsStore.length;
-  const resolved = reportsStore.filter((r) => r.status === 'Resolved' || r.status === 'Closed').length;
-  const sent = reportsStore.filter((r) => r.status !== 'Reported' && r.status !== 'Verified').length;
-
-  const countiesSet = new Set<string>();
-  const activeUsersSet = new Set<string>();
-
-  const countyCounts: Record<string, number> = {};
-  const categoryCounts: Record<string, number> = {};
-  const authorityCounts: Record<
-    string,
-    { totalHandled: number; resolvedCount: number; totalDays: number; resolvedWithDates: number }
-  > = {};
-  let totalDays = 0;
-  let resolvedCountWithDates = 0;
-
-  reportsStore.forEach((r) => {
-    if (r.location?.county) {
-      countiesSet.add(r.location.county);
-      countyCounts[r.location.county] = (countyCounts[r.location.county] || 0) + 1;
-    }
-    if (r.category) {
-      categoryCounts[r.category] = (categoryCounts[r.category] || 0) + 1;
-    }
-    if (r.reporter?.id && r.reporter.id !== 'anon' && r.reporter.id !== 'anon-whistleblower') {
-      activeUsersSet.add(r.reporter.id);
-    } else if (r.reporter?.name && !r.reporter?.isAnonymous) {
-      activeUsersSet.add(r.reporter.name);
-    } else if (r.id) {
-      activeUsersSet.add(`submission:${r.id}`);
-    }
-
-    if (r.affectedUserIds && Array.isArray(r.affectedUserIds)) {
-      r.affectedUserIds.forEach((u) => {
-        if (u) activeUsersSet.add(u);
-      });
-    }
-
-    const isResolved = r.status === 'Resolved' || r.status === 'Closed';
-    let resolutionDays: number | null = null;
-    if (isResolved && r.resolutionDetails?.resolvedAt && r.createdAt) {
-      const diffMs = new Date(r.resolutionDetails.resolvedAt).getTime() - new Date(r.createdAt).getTime();
-      if (Number.isFinite(diffMs) && diffMs >= 0) {
-        resolutionDays = Math.max(0.1, Math.round((diffMs / (1000 * 60 * 60 * 24)) * 10) / 10);
-        totalDays += resolutionDays;
-        resolvedCountWithDates++;
-      }
-    }
-
-    if (r.authority?.name) {
-      if (!authorityCounts[r.authority.name]) {
-        authorityCounts[r.authority.name] = {
-          totalHandled: 0,
-          resolvedCount: 0,
-          totalDays: 0,
-          resolvedWithDates: 0
-        };
-      }
-      const entry = authorityCounts[r.authority.name];
-      entry.totalHandled += 1;
-      if (isResolved) {
-        entry.resolvedCount += 1;
-        if (resolutionDays !== null) {
-          entry.totalDays += resolutionDays;
-          entry.resolvedWithDates += 1;
-        }
-      }
-    }
-  });
-
-  const topCounties = Object.entries(countyCounts)
-    .map(([county, count]) => ({ county, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 5);
-
-  const categoryBreakdown = Object.entries(categoryCounts)
-    .map(([category, count]) => ({ category, count }))
-    .sort((a, b) => b.count - a.count);
-
-  const avgResolutionDays = resolvedCountWithDates > 0 ? Math.round((totalDays / resolvedCountWithDates) * 10) / 10 : 0;
-  const resolutionRatePercent = total > 0 ? Math.round((resolved / total) * 100) : 0;
-
-  const authorityRankings = Object.entries(authorityCounts)
-    .filter(([, s]) => s.totalHandled > 0)
-    .map(([name, s]) => ({
-      name,
-      totalHandled: s.totalHandled,
-      avgDays: s.resolvedWithDates > 0 ? Math.round((s.totalDays / s.resolvedWithDates) * 10) / 10 : 0,
-      responseRate: Math.round((s.resolvedCount / s.totalHandled) * 100)
-    }))
-    .sort((a, b) => b.totalHandled - a.totalHandled || b.responseRate - a.responseRate);
-
-  res.json({
-    totalReports: total,
-    reportsSent: sent,
-    reportsResolved: resolved,
-    countiesCovered: countiesSet.size,
-    activeUsers: activeUsersSet.size,
-    avgResolutionDays,
-    resolutionRatePercent,
-    topCounties,
-    categoryBreakdown,
-    authorityRankings
-  });
+  res.setHeader(
+    'Cache-Control',
+    'public, max-age=300, s-maxage=86400, stale-while-revalidate=86400'
+  );
+  if (cachedPublicStats) {
+    return res.json(cachedPublicStats.stats);
+  }
+  return res.json(computeAnalyticsStats(reportsStore, authoritiesStore));
 });
 
 // ==================== AI ENDPOINTS ====================

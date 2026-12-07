@@ -41,8 +41,8 @@ function isImageFile(file: File): boolean {
 
 export async function compressImageFile(
   file: File,
-  maxWidth = 800,
-  quality = 0.65
+  maxWidth = 680,
+  quality = 0.58
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -51,8 +51,8 @@ export async function compressImageFile(
       const rawResult = reader.result as string;
       const looksLikeImage = isImageFile(file) || rawResult.startsWith('data:image/');
       if (!looksLikeImage) {
-        // Non-image files (e.g. small video clips): allow up to 160 KB
-        if (rawResult.length <= 160_000) {
+        // Non-image files (e.g. small video clips): allow up to 120 KB
+        if (rawResult.length <= 120_000) {
           resolve(rawResult);
         } else {
           reject(
@@ -64,16 +64,16 @@ export async function compressImageFile(
         return;
       }
 
-      compressDataUrlToBudget(rawResult, 110_000, maxWidth, quality)
+      compressDataUrlToBudget(rawResult, 75_000, maxWidth, quality)
         .then((compressed) => {
-          if (compressed.length <= 250_000) {
+          if (compressed.length <= 160_000) {
             resolve(compressed);
           } else {
             reject(new Error('Image format could not be compressed for upload. Please try a JPEG or PNG photo.'));
           }
         })
         .catch(() => {
-          if (rawResult.length <= 180_000) {
+          if (rawResult.length <= 120_000) {
             resolve(rawResult);
           } else {
             reject(new Error('Unable to decode image file. Please try a JPEG or PNG photo.'));
@@ -162,7 +162,7 @@ export async function compressDataUrlToBudget(
 export async function compressSinglePhotoForFirestore(
   photoUrl: string,
   fallbackUrl: string,
-  maxBytes = 110_000
+  maxBytes = 75_000
 ): Promise<string> {
   const trimmed = (photoUrl || '').trim();
   if (!isShareableMediaUrl(trimmed)) {
@@ -170,13 +170,13 @@ export async function compressSinglePhotoForFirestore(
   }
   if (trimmed.startsWith('data:image')) {
     try {
-      const compressed = await compressDataUrlToBudget(trimmed, maxBytes, 760, 0.62);
-      return compressed.length <= 250_000 ? compressed : fallbackUrl;
+      const compressed = await compressDataUrlToBudget(trimmed, maxBytes, 680, 0.56);
+      return compressed.length <= 160_000 ? compressed : fallbackUrl;
     } catch {
-      return trimmed.length <= 250_000 ? trimmed : fallbackUrl;
+      return trimmed.length <= 160_000 ? trimmed : fallbackUrl;
     }
   }
-  return trimmed.length <= 250_000 ? trimmed : fallbackUrl;
+  return trimmed.length <= 160_000 ? trimmed : fallbackUrl;
 }
 
 export async function sanitizePhotosForFirestore(photos: string[]): Promise<string[]> {
@@ -187,16 +187,16 @@ export async function sanitizePhotosForFirestore(photos: string[]): Promise<stri
 
   if (limited.length === 0) return [];
 
-  // Keep total photo payload compact (~300 KB) so documents remain well below 1 MiB and minimize 4 KiB Firestore read units.
-  const MAX_TOTAL = 300_000;
+  // Keep total photo payload compact (~160 KB) so documents minimize 4 KiB Firestore read units while preserving up to 4 images.
+  const MAX_TOTAL = 160_000;
   const dataImageCount = limited.filter((p) => p.startsWith('data:image')).length;
   const nonDataBytes = limited
     .filter((p) => !p.startsWith('data:image'))
     .reduce((sum, p) => sum + p.length, 0);
 
   const perImageBudget = Math.min(
-    110_000,
-    Math.max(50_000, Math.floor((MAX_TOTAL - nonDataBytes) / Math.max(1, dataImageCount)))
+    75_000,
+    Math.max(35_000, Math.floor((MAX_TOTAL - nonDataBytes) / Math.max(1, dataImageCount)))
   );
 
   const processed: string[] = [];
@@ -206,21 +206,21 @@ export async function sanitizePhotosForFirestore(photos: string[]): Promise<stri
     let candidate = item;
     if (item.startsWith('data:image')) {
       try {
-        candidate = await compressDataUrlToBudget(item, perImageBudget, 720, 0.62);
+        candidate = await compressDataUrlToBudget(item, perImageBudget, 640, 0.56);
       } catch {
         candidate = item;
       }
       const remaining = MAX_TOTAL - totalBytes;
-      if (candidate.length > remaining && remaining >= 25_000) {
+      if (candidate.length > remaining && remaining >= 20_000) {
         try {
-          candidate = await compressDataUrlToBudget(item, Math.max(25_000, remaining - 3_000), 480, 0.35);
+          candidate = await compressDataUrlToBudget(item, Math.max(20_000, remaining - 2_000), 420, 0.32);
         } catch {
           // keep candidate
         }
       }
     }
 
-    if (candidate.length <= 250_000 && totalBytes + candidate.length <= MAX_TOTAL) {
+    if (candidate.length <= 160_000 && totalBytes + candidate.length <= MAX_TOTAL) {
       processed.push(candidate);
       totalBytes += candidate.length;
     } else {

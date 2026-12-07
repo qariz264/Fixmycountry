@@ -8,8 +8,10 @@ import {
   limit,
   onSnapshot,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where
@@ -228,11 +230,16 @@ function mapDocToIssueReport(raw: Record<string, any>, docId: string): IssueRepo
       }
     : undefined;
 
+  const refNum = raw.referenceNumber || docId;
+  const description = raw.description || '';
+  const defaultEn = `OFFICIAL CIVIC COMPLAINT\nRef: ${refNum}\nAuthority: ${matchedAuthority.name}\nCategory: ${category}\nLocation: ${location.town}, ${location.county}\nDescription: ${description}`;
+  const defaultSw = `LALAMIKO RASMI LA URAIA\nKumb: ${refNum}\nMamlaka: ${matchedAuthority.name}\nAina: ${category}\nMahali: ${location.town}, ${location.county}\nMaelezo: ${description}`;
+
   return {
     id: raw.id || docId,
-    referenceNumber: raw.referenceNumber || docId,
+    referenceNumber: refNum,
     title: raw.title || `${category} Issue`,
-    description: raw.description || '',
+    description,
     category,
     urgency: sanitizeUrgency(raw.urgency),
     status: raw.status || 'Reported',
@@ -246,8 +253,8 @@ function mapDocToIssueReport(raw: Record<string, any>, docId: string): IssueRepo
     affectedUserIds: Array.isArray(raw.affectedUserIds) ? raw.affectedUserIds : [],
     views: typeof raw.views === 'number' ? raw.views : 1,
     authority: matchedAuthority,
-    complaintTextEn: raw.complaintTextEn || '',
-    complaintTextSw: raw.complaintTextSw || '',
+    complaintTextEn: raw.complaintTextEn || defaultEn,
+    complaintTextSw: raw.complaintTextSw || defaultSw,
     aiAnalysis: raw.aiAnalysis || sanitizeAiAnalysis(undefined, category, sanitizeUrgency(raw.urgency), location.town, false),
     timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
     comments: Array.isArray(raw.comments) ? raw.comments : [],
@@ -274,18 +281,39 @@ export function isDiagnosticTestReport(docId: string): boolean {
 }
 
 const REPORTS_SNAPSHOT_CACHE_KEY = 'fmc_cached_reports_v1';
+const REPORTS_SNAPSHOT_META_KEY = 'fmc_cached_reports_meta_v1';
 
 export function saveReportsSnapshotCache(reports: IssueReport[]): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     const trimmed = reports.slice(0, 30);
     window.localStorage.setItem(REPORTS_SNAPSHOT_CACHE_KEY, JSON.stringify(trimmed));
+    window.localStorage.setItem(REPORTS_SNAPSHOT_META_KEY, String(Date.now()));
   } catch {
     try {
       window.localStorage.setItem(REPORTS_SNAPSHOT_CACHE_KEY, JSON.stringify(reports.slice(0, 10)));
+      window.localStorage.setItem(REPORTS_SNAPSHOT_META_KEY, String(Date.now()));
     } catch {
       // Ignore storage quota limitations
     }
+  }
+}
+
+export function hasFreshLocalReportsCache(maxAgeMs = 60 * 60 * 1000): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    const rawMeta = window.localStorage.getItem(REPORTS_SNAPSHOT_META_KEY);
+    if (!rawMeta) return false;
+    const savedAt = Number(rawMeta);
+    if (!Number.isFinite(savedAt) || Date.now() - savedAt >= maxAgeMs) {
+      return false;
+    }
+    const raw = window.localStorage.getItem(REPORTS_SNAPSHOT_CACHE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0;
+  } catch {
+    return false;
   }
 }
 
@@ -306,10 +334,30 @@ export function loadReportsSnapshotCache(): IssueReport[] {
   }
 }
 
+const PUBLIC_FEED_PAGE_SIZE = 20;
+const ANALYTICS_FETCH_LIMIT = 100;
+
+let sharedUnsubscribe: (() => void) | null = null;
+let pendingUnsubscribeTimer: ReturnType<typeof setTimeout> | null = null;
+let lastPublicSnapshotReports: IssueReport[] | null = null;
+let lastVisibleReportDoc: QueryDocumentSnapshot | null = null;
+let hasMorePublicDocs = false;
+let inFlightPublicFetch: Promise<IssueReport[]> | null = null;
+let inFlightAnalyticsFetch: Promise<IssueReport[]> | null = null;
+
+const activeListeners = new Set<{
+  onReports: (reports: IssueReport[]) => void;
+  onError?: (err: Error) => void;
+  onExpiredResolvedFound?: (expiredIds: string[]) => void;
+}>();
+
+export function hasMorePublicReportsAvailable(): boolean {
+  return hasMorePublicDocs;
+}
+
 /**
- * Real-time subscription to public civic reports across all users & devices.
- * Bounded to 50 recent public reports and backed by IndexedDB + local snapshot cache
- * to minimize Firestore read units on the free tier.
+ * Legacy deduplicated subscription helper retained for compatibility;
+ * App.tsx uses cache-first one-time reads to avoid continuous onSnapshot quota consumption.
  */
 export function subscribeToPublicReports(
   onReports: (reports: IssueReport[]) => void,
@@ -317,15 +365,107 @@ export function subscribeToPublicReports(
   onExpiredResolvedFound?: (expiredIds: string[]) => void
 ): () => void {
   const reportsPath = 'reports';
+  const entry = { onReports, onError, onExpiredResolvedFound };
+  activeListeners.add(entry);
+
+  if (pendingUnsubscribeTimer) {
+    clearTimeout(pendingUnsubscribeTimer);
+    pendingUnsubscribeTimer = null;
+  }
+
+  if (lastPublicSnapshotReports) {
+    onReports(lastPublicSnapshotReports);
+  }
+
+  if (!sharedUnsubscribe) {
+    const q = query(
+      collection(db, reportsPath),
+      where('isConfidential', '==', false),
+      limit(PUBLIC_FEED_PAGE_SIZE)
+    );
+
+    sharedUnsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        lastVisibleReportDoc = snapshot.docs[snapshot.docs.length - 1] || null;
+        hasMorePublicDocs = snapshot.docs.length >= PUBLIC_FEED_PAGE_SIZE;
+
+        const loaded = snapshot.docs
+          .filter((d) => !isDiagnosticTestReport(d.id))
+          .map((d) => mapDocToIssueReport(d.data(), d.id));
+        const now = Date.now();
+        const expiredIds = loaded
+          .filter((r) => isResolvedReportExpired(r, now))
+          .map((r) => r.id);
+        if (expiredIds.length > 0) {
+          activeListeners.forEach((l) => l.onExpiredResolvedFound?.(expiredIds));
+        }
+        const active = filterActiveReports(loaded) as IssueReport[];
+        active.sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        lastPublicSnapshotReports = active;
+        saveReportsSnapshotCache(active);
+        activeListeners.forEach((l) => l.onReports(active));
+      },
+      (error) => {
+        if (sharedUnsubscribe) {
+          try {
+            sharedUnsubscribe();
+          } catch {}
+          sharedUnsubscribe = null;
+        }
+
+        if (isFirestoreQuotaError(error)) {
+          const errObj = error instanceof Error ? error : new Error(String(error));
+          activeListeners.forEach((l) => l.onError?.(errObj));
+          return;
+        }
+        try {
+          handleFirestoreError(error, OperationType.LIST, reportsPath);
+        } catch (wrapped) {
+          if (wrapped instanceof Error) {
+            activeListeners.forEach((l) => l.onError?.(wrapped));
+          }
+        }
+      }
+    );
+  }
+
+  return () => {
+    activeListeners.delete(entry);
+    if (activeListeners.size === 0 && sharedUnsubscribe) {
+      pendingUnsubscribeTimer = setTimeout(() => {
+        pendingUnsubscribeTimer = null;
+        if (activeListeners.size === 0 && sharedUnsubscribe) {
+          sharedUnsubscribe();
+          sharedUnsubscribe = null;
+        }
+      }, 250);
+    }
+  };
+}
+
+export async function fetchPublicReportsFromFirestore(
+  onExpiredResolvedFound?: (expiredIds: string[]) => void
+): Promise<IssueReport[]> {
+  if (inFlightPublicFetch) {
+    return inFlightPublicFetch;
+  }
+
+  const reportsPath = 'reports';
   const q = query(
     collection(db, reportsPath),
     where('isConfidential', '==', false),
-    limit(50)
+    limit(PUBLIC_FEED_PAGE_SIZE)
   );
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
+  inFlightPublicFetch = (async () => {
+    try {
+      const snapshot = await getDocs(q);
+      lastVisibleReportDoc = snapshot.docs[snapshot.docs.length - 1] || null;
+      hasMorePublicDocs = snapshot.docs.length >= PUBLIC_FEED_PAGE_SIZE;
+
       const loaded = snapshot.docs
         .filter((d) => !isDiagnosticTestReport(d.id))
         .map((d) => mapDocToIssueReport(d.data(), d.id));
@@ -333,74 +473,117 @@ export function subscribeToPublicReports(
       const expiredIds = loaded
         .filter((r) => isResolvedReportExpired(r, now))
         .map((r) => r.id);
-      if (expiredIds.length > 0 && onExpiredResolvedFound) {
-        onExpiredResolvedFound(expiredIds);
+      if (expiredIds.length > 0) {
+        onExpiredResolvedFound?.(expiredIds);
       }
       const active = filterActiveReports(loaded) as IssueReport[];
       active.sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
+      lastPublicSnapshotReports = active;
       saveReportsSnapshotCache(active);
-      onReports(active);
-    },
-    (error) => {
+      return active;
+    } catch (error) {
       if (isFirestoreQuotaError(error)) {
-        if (onError) {
-          onError(error instanceof Error ? error : new Error(String(error)));
+        try {
+          const cachedSnap = await getDocsFromCache(q);
+          if (!cachedSnap.empty) {
+            const loaded = cachedSnap.docs
+              .filter((d) => !isDiagnosticTestReport(d.id))
+              .map((d) => mapDocToIssueReport(d.data(), d.id));
+            const active = filterActiveReports(loaded) as IssueReport[];
+            active.sort(
+              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            );
+            saveReportsSnapshotCache(active);
+            return active;
+          }
+        } catch {
+          // Fall through to local snapshot cache
         }
-        return;
-      }
-      try {
-        handleFirestoreError(error, OperationType.LIST, reportsPath);
-      } catch (wrapped) {
-        if (onError && wrapped instanceof Error) {
-          onError(wrapped);
+        const snapshotCached = loadReportsSnapshotCache();
+        if (snapshotCached.length > 0) {
+          return snapshotCached;
         }
+        throw error instanceof Error ? error : new Error(String(error));
       }
+      handleFirestoreError(error, OperationType.LIST, reportsPath);
+    } finally {
+      inFlightPublicFetch = null;
     }
-  );
+  })();
+
+  return inFlightPublicFetch;
 }
 
-export async function fetchPublicReportsFromFirestore(): Promise<IssueReport[]> {
+/**
+ * Bounded one-time Firestore query reserved strictly for the 24h analytics refresh
+ * or an explicit administrator live refresh (never uses real-time listeners).
+ */
+export async function fetchAnalyticsReportsFromFirestore(): Promise<IssueReport[]> {
+  if (inFlightAnalyticsFetch) {
+    return inFlightAnalyticsFetch;
+  }
+
   const reportsPath = 'reports';
   const q = query(
     collection(db, reportsPath),
     where('isConfidential', '==', false),
-    limit(50)
+    limit(ANALYTICS_FETCH_LIMIT)
+  );
+
+  inFlightAnalyticsFetch = (async () => {
+    try {
+      const snapshot = await getDocs(q);
+      const loaded = snapshot.docs
+        .filter((d) => !isDiagnosticTestReport(d.id))
+        .map((d) => mapDocToIssueReport(d.data(), d.id));
+      const active = filterActiveReports(loaded) as IssueReport[];
+      active.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      saveReportsSnapshotCache(active);
+      return active;
+    } catch (error) {
+      if (isFirestoreQuotaError(error)) {
+        throw error instanceof Error ? error : new Error(String(error));
+      }
+      handleFirestoreError(error, OperationType.LIST, reportsPath);
+    } finally {
+      inFlightAnalyticsFetch = null;
+    }
+  })();
+
+  return inFlightAnalyticsFetch;
+}
+
+export async function fetchMorePublicReportsFromFirestore(): Promise<{
+  reports: IssueReport[];
+  hasMore: boolean;
+}> {
+  if (!lastVisibleReportDoc) {
+    hasMorePublicDocs = false;
+    return { reports: [], hasMore: false };
+  }
+  const reportsPath = 'reports';
+  const q = query(
+    collection(db, reportsPath),
+    where('isConfidential', '==', false),
+    startAfter(lastVisibleReportDoc),
+    limit(PUBLIC_FEED_PAGE_SIZE)
   );
   try {
     const snapshot = await getDocs(q);
+    lastVisibleReportDoc = snapshot.docs[snapshot.docs.length - 1] || lastVisibleReportDoc;
+    hasMorePublicDocs = snapshot.docs.length >= PUBLIC_FEED_PAGE_SIZE;
+
     const loaded = snapshot.docs
       .filter((d) => !isDiagnosticTestReport(d.id))
       .map((d) => mapDocToIssueReport(d.data(), d.id));
     const active = filterActiveReports(loaded) as IssueReport[];
-    active.sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-    saveReportsSnapshotCache(active);
-    return active;
+    return { reports: active, hasMore: hasMorePublicDocs };
   } catch (error) {
     if (isFirestoreQuotaError(error)) {
-      try {
-        const cachedSnap = await getDocsFromCache(q);
-        if (!cachedSnap.empty) {
-          const loaded = cachedSnap.docs
-            .filter((d) => !isDiagnosticTestReport(d.id))
-            .map((d) => mapDocToIssueReport(d.data(), d.id));
-          const active = filterActiveReports(loaded) as IssueReport[];
-          active.sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-          );
-          saveReportsSnapshotCache(active);
-          return active;
-        }
-      } catch {
-        // Fall through to local snapshot cache
-      }
-      const snapshotCached = loadReportsSnapshotCache();
-      if (snapshotCached.length > 0) {
-        return snapshotCached;
-      }
       throw error instanceof Error ? error : new Error(String(error));
     }
     handleFirestoreError(error, OperationType.LIST, reportsPath);
@@ -567,16 +750,9 @@ export async function createReportInFirestore(
     };
   }
 
-  const complaintTextEn = clampStr(
-    reportData.complaintTextEn,
-    10000,
-    `OFFICIAL CIVIC COMPLAINT\nRef: ${refNum}\nAuthority: ${cleanAuthority.name}\nCategory: ${category}\nLocation: ${location.town}, ${location.county}\nDescription: ${description}`
-  );
-  const complaintTextSw = clampStr(
-    reportData.complaintTextSw,
-    10000,
-    `LALAMIKO RASMI LA URAIA\nKumb: ${refNum}\nMamlaka: ${cleanAuthority.name}\nAina: ${category}\nMahali: ${location.town}, ${location.county}\nMaelezo: ${description}`
-  );
+  // Only persist custom-written formal complaint text; default templates are generated client-side on read to save Firestore read/write units.
+  const complaintTextEn = clampStr(reportData.complaintTextEn?.trim(), 10000, '');
+  const complaintTextSw = clampStr(reportData.complaintTextSw?.trim(), 10000, '');
 
   const affectedUserIds = cleanReporter.id && !cleanReporter.isAnonymous ? [cleanReporter.id] : [];
 
@@ -671,7 +847,11 @@ export async function addCommentInFirestore(
     likes: typeof comment.likes === 'number' ? comment.likes : 0,
     likedBy: Array.isArray(comment.likedBy) ? comment.likedBy : []
   };
-  const nextComments = [...(report.comments || []), cleanComment].slice(-200);
+  const existingComments = Array.isArray(report.comments) ? report.comments : [];
+  if (existingComments.length >= 200) {
+    throw new Error('This report has reached the maximum of 200 comments.');
+  }
+  const nextComments = [...existingComments, cleanComment];
   const path = `reports/${report.id}`;
   try {
     await updateDoc(doc(db, 'reports', report.id), {
@@ -716,7 +896,7 @@ export async function resolveReportInFirestore(
   const cleanPhoto = await compressSinglePhotoForFirestore(
     trimmedPhoto,
     '',
-    110_000
+    75_000
   );
   if (!isUploadedRasterDataImage(cleanPhoto)) {
     throw new Error('The uploaded resolution photo could not be processed. Please choose a clear JPEG or PNG photo.');
@@ -800,7 +980,7 @@ export async function updateReportStatusInFirestore(
     const cleanPhoto = await compressSinglePhotoForFirestore(
       trimmedPhoto,
       '',
-      110_000
+      75_000
     );
     if (!isUploadedRasterDataImage(cleanPhoto)) {
       throw new Error('The uploaded resolution photo could not be processed. Please choose a clear JPEG or PNG photo.');

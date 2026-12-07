@@ -17,24 +17,52 @@ import { AnalyticsStats } from '../types';
 interface AnalyticsDashboardProps {
   stats: AnalyticsStats;
   language: 'en' | 'sw';
-  lastSyncedAt?: Date | null;
-  onRefreshSync?: () => Promise<void>;
+  lastUpdatedAt?: string | null;
+  isAdmin?: boolean;
+  onRefreshLiveStats?: () => Promise<void>;
 }
 
 export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
   stats,
   language,
-  lastSyncedAt,
-  onRefreshSync
+  lastUpdatedAt,
+  isAdmin = false,
+  onRefreshLiveStats
 }) => {
   const isSw = language === 'sw';
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
-  const handleManualSync = async () => {
-    if (!onRefreshSync || refreshing) return;
+  const formattedLastUpdated = (() => {
+    if (!lastUpdatedAt) {
+      return isSw ? 'Inasubiri sasisho la kwanza' : 'Awaiting first 24h sync';
+    }
+    const parsed = new Date(lastUpdatedAt);
+    if (Number.isNaN(parsed.getTime())) {
+      return isSw ? 'Inasubiri sasisho la kwanza' : 'Awaiting first 24h sync';
+    }
+    return parsed.toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  })();
+
+  const handleManualLiveRefresh = async () => {
+    if (!isAdmin || !onRefreshLiveStats || refreshing) return;
     setRefreshing(true);
+    setRefreshError(null);
     try {
-      await onRefreshSync();
+      await onRefreshLiveStats();
+    } catch (err: any) {
+      setRefreshError(
+        err?.message ||
+          (isSw
+            ? 'Imeshindwa kusasisha takwimu za moja kwa moja.'
+            : 'Unable to refresh live statistics right now. Cached results are preserved.')
+      );
     } finally {
       setRefreshing(false);
     }
@@ -42,15 +70,15 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
-      {/* Header with Live Real-Time Sync Indicator */}
+      {/* Header with 24-Hour Cached Update Timestamp & Admin-Only Live Refresh */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-6">
         <div>
           <div className="flex items-center space-x-2 text-teal-700 text-xs font-bold uppercase tracking-wider mb-1">
             <BarChart3 className="w-4 h-4" />
             <span>
               {isSw
-                ? 'Takwimu za Kitaifa (Mubashara)'
-                : 'National Civic Analytics (Live Real-Time Sync)'}
+                ? 'Takwimu za Kitaifa (Hifadhi ya Saa 24)'
+                : 'National Civic Analytics (24-Hour Cached Snapshot)'}
             </span>
           </div>
           <h1 className="text-3xl font-bold font-serif text-slate-900">
@@ -60,43 +88,63 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             {isSw
-              ? 'Uwazi kamili katika utatuzi wa kero kulingana na ripoti halisi za wananchi.'
-              : 'Instant real-time metrics computed directly from live citizen reports in the public registry.'}
+              ? 'Takwimu husasishwa kiotomatiki kila baada ya saa 24 ili kulinda kasi ya mfumo.'
+              : 'Statistics update automatically once every 24 hours and are served from shared cache without triggering extra database reads.'}
           </p>
         </div>
 
-        <div className="flex items-center space-x-3 self-start sm:self-auto">
-          <div className="text-right hidden sm:block">
+        <div className="flex flex-col sm:items-end gap-2 self-start sm:self-auto">
+          <div className="sm:text-right">
             <span className="text-[10px] text-slate-400 font-semibold block uppercase">
-              {isSw ? 'Ilisasishwa Mwisho' : 'Last Live Update'}
+              {isSw ? 'Sasisho la Mwisho Lililofanikiwa' : 'Last Successful Update'}
             </span>
-            <span className="text-[11px] font-mono text-teal-700 font-bold">
-              {(lastSyncedAt || new Date()).toLocaleTimeString()}
+            <span className="text-xs font-mono text-teal-700 font-bold">
+              {formattedLastUpdated}
             </span>
           </div>
 
-          {onRefreshSync && (
+          {isAdmin && onRefreshLiveStats ? (
             <button
-              onClick={handleManualSync}
+              type="button"
+              onClick={handleManualLiveRefresh}
               disabled={refreshing}
-              className="flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-md transition-all disabled:opacity-50"
+              className="flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold shadow-md transition-all disabled:opacity-50 whitespace-nowrap"
             >
               <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
               <span>
                 {refreshing
                   ? isSw
-                    ? 'Inapakia...'
-                    : 'Syncing...'
+                    ? 'Inasasisha...'
+                    : 'Refreshing...'
                   : isSw
-                    ? 'Sasisha Data'
-                    : 'Refresh Data'}
+                    ? 'Sasisha Takwimu Mubashara'
+                    : 'Refresh Live Statistics'}
               </span>
             </button>
+          ) : (
+            <span className="text-[11px] font-medium text-slate-500">
+              {isSw
+                ? 'Husasishwa kila saa 24 · Usasishaji wa moja kwa moja ni wa msimamizi pekee'
+                : 'Auto-updates every 24h · Live refresh restricted to administrators'}
+            </span>
           )}
         </div>
       </div>
 
-      {/* Primary Metrics Grid (Zero delay, synchronous with Firestore onSnapshot) */}
+      {refreshError && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl px-4 py-3 text-xs font-semibold flex items-center justify-between">
+          <span>{refreshError}</span>
+          <button
+            type="button"
+            onClick={() => setRefreshError(null)}
+            className="text-amber-800 font-bold hover:underline ml-4 whitespace-nowrap"
+          >
+            {isSw ? 'Funga' : 'Dismiss'}
+          </button>
+        </div>
+      )}
+
+      {/* Primary Metrics Grid (Served from 24-hour cached snapshot) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         {/* Total Reports */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-2">
@@ -109,7 +157,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
           <div className="text-3xl font-extrabold text-slate-900">{stats.totalReports}</div>
           <p className="text-[11px] text-teal-700 font-semibold flex items-center space-x-1">
             <Check className="w-3.5 h-3.5" />
-            <span>{isSw ? 'Ripoti halisi za wananchi' : 'Live count from citizen reports'}</span>
+            <span>{isSw ? 'Ripoti halisi za wananchi' : 'Cached civic report count'}</span>
           </p>
         </div>
 
@@ -223,7 +271,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
               </span>
             </h3>
             <span className="text-xs font-semibold text-slate-400">
-              {isSw ? 'Asilimia' : 'Real-time Distribution'}
+              {isSw ? 'Asilimia' : '24h Cached Distribution'}
             </span>
           </div>
 
@@ -272,7 +320,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
           </h3>
           <span className="text-xs text-slate-400 font-semibold flex items-center space-x-1">
             <ShieldCheck className="w-3.5 h-3.5 text-teal-600" />
-            <span>{isSw ? 'Inasasishwa Mubashara' : 'Calculated Live'}</span>
+            <span>{isSw ? 'Hifadhi ya Saa 24' : '24h Cached Snapshot'}</span>
           </span>
         </div>
 
