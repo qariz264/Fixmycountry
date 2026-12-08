@@ -16,6 +16,7 @@ import { AuthModal } from './components/AuthModal';
 import { SupportModal } from './components/SupportModal';
 import { AboutPage } from './components/AboutPage';
 import { TermsPage } from './components/TermsPage';
+import { HowItWorksPage } from './components/HowItWorksPage';
 
 import { IssueReport, AuthorityInfo, UserProfile, AnalyticsStats } from './types';
 import { INITIAL_REPORTS, INITIAL_AUTHORITIES } from './data/initialData';
@@ -759,6 +760,14 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'how-it-works' && (
+          <HowItWorksPage
+            language={language}
+            onNavigate={navigateToTab}
+            openReportModal={() => setIsReportModalOpen(true)}
+          />
+        )}
+
         {activeTab === 'terms' && (
           <TermsPage
             language={language}
@@ -805,48 +814,177 @@ export default function App() {
       <AiAssistantDrawer language={language} />
 
       {/* Footer */}
-      <footer className="border-t border-slate-200 bg-white py-8 px-4 sm:px-6 lg:px-8 mt-12 text-xs text-slate-700">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
-          <div className="flex items-center space-x-2">
-            <span className="font-extrabold text-teal-800 font-serif text-sm">
-              FixMyCountry 🇰🇪
-            </span>
-            <span>— Citizen Civic Engagement Engine &amp; Public Transparency Registry.</span>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 font-semibold text-slate-700">
-            <button
-              onClick={() => setIsSupportModalOpen(true)}
-              className="text-amber-700 hover:underline font-bold flex items-center space-x-1 whitespace-nowrap"
-            >
-              <span>{language === 'sw' ? 'Tusaidie 💛' : 'Support Us 💛'}</span>
-            </button>
-            <span aria-hidden="true">·</span>
-            <button onClick={() => navigateToTab('about')} className="hover:underline whitespace-nowrap">
-              {language === 'sw' ? 'Kuhusu Sisi' : 'About Us'}
-            </button>
-            <span aria-hidden="true">·</span>
-            <button onClick={() => navigateToTab('terms')} className="hover:underline whitespace-nowrap">
-              {language === 'sw' ? 'Masharti na Vigezo' : 'Terms & Conditions'}
-            </button>
-            <span aria-hidden="true">·</span>
-            <button onClick={() => navigateToTab('directory')} className="hover:underline whitespace-nowrap">
-              {language === 'sw' ? 'Mamlaka' : 'Authority Directory'}
-            </button>
-            <span aria-hidden="true">·</span>
-            <button onClick={() => navigateToTab('analytics')} className="hover:underline whitespace-nowrap">
-              {language === 'sw' ? 'Takwimu' : 'Civic Analytics'}
-            </button>
-            {isAdmin && (
-              <>
-                <span aria-hidden="true">·</span>
+      <footer className="border-t border-slate-200 bg-white mt-16">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-10">
+            {/* Brand & Mission */}
+            <div className="lg:col-span-5 space-y-3">
+              <button
+                type="button"
+                onClick={() => navigateToTab('landing')}
+                className="font-extrabold text-teal-800 font-serif text-lg tracking-tight hover:opacity-90 transition-opacity"
+              >
+                FixMyCountry
+              </button>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-sm">
+                {language === 'sw'
+                  ? 'Jukwaa huru la wananchi la kuripoti kero za miundombinu, kuunganisha na mamlaka husika, na kufuatilia utatuzi kwa uwazi katika kaunti zote 47.'
+                  : 'Independent citizen civic engagement platform connecting Kenyans with responsible county and national authorities across all 47 counties.'}
+              </p>
+              <div className="pt-1">
                 <button
-                  onClick={() => navigateToTab('admin')}
-                  className="text-teal-700 font-bold hover:underline whitespace-nowrap"
+                  type="button"
+                  onClick={() => setIsSupportModalOpen(true)}
+                  className="inline-flex items-center px-3.5 py-2 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold text-xs transition-colors whitespace-nowrap"
                 >
-                  Admin Moderation
+                  {language === 'sw' ? 'Changia Kuendesha Mfumo' : 'Support the Platform'}
                 </button>
-              </>
-            )}
+              </div>
+            </div>
+
+            {/* Platform Navigation */}
+            <div className="lg:col-span-2 space-y-3">
+              <h3 className="text-xs font-bold text-slate-900">
+                {language === 'sw' ? 'Jukwaa' : 'Platform'}
+              </h3>
+              <ul className="space-y-2.5 text-xs text-slate-600">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('feed')}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Ripoti za Umma' : 'Public Feed'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('map')}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Ramani ya Kero' : 'Interactive Map'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('directory')}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Orodha ya Mamlaka' : 'Authority Directory'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('analytics')}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Takwimu za Kitaifa' : 'Civic Analytics'}
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            {/* Guide & Legal */}
+            <div className="lg:col-span-3 space-y-3">
+              <h3 className="text-xs font-bold text-slate-900">
+                {language === 'sw' ? 'Mwongozo na Usalama' : 'Guide & Privacy'}
+              </h3>
+              <ul className="space-y-2.5 text-xs text-slate-600">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('how-it-works')}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Jinsi Inavyofanya Kazi' : 'How It Works'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('anonymous')}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Lango la Ripoti za Siri' : 'Confidential Reporting'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('about')}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Kuhusu Sisi' : 'About Us'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('terms')}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Masharti na Vigezo' : 'Terms & Conditions'}
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            {/* Take Action */}
+            <div className="lg:col-span-2 space-y-3">
+              <h3 className="text-xs font-bold text-slate-900">
+                {language === 'sw' ? 'Shiriki' : 'Take Action'}
+              </h3>
+              <ul className="space-y-2.5 text-xs text-slate-600">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setIsReportModalOpen(true)}
+                    className="font-semibold text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Ripoti Tatizo' : 'Report an Issue'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setIsSupportModalOpen(true)}
+                    className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
+                  >
+                    {language === 'sw' ? 'Tusaidie' : 'Support Us'}
+                  </button>
+                </li>
+                {isAdmin && (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab('admin')}
+                      className="text-teal-700 font-semibold hover:underline transition-colors whitespace-nowrap"
+                    >
+                      Admin Moderation
+                    </button>
+                  </li>
+                )}
+              </ul>
+            </div>
+          </div>
+
+          <div className="mt-10 pt-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+            <span>
+              © {new Date().getFullYear()} FixMyCountry Kenya.{' '}
+              {language === 'sw'
+                ? 'Daftari la Uwazi wa Kiraia.'
+                : 'Public Civic Transparency Registry.'}
+            </span>
+            <div className="flex items-center gap-2">
+              <span>{language === 'sw' ? 'Kaunti 47' : '47 Counties'}</span>
+              <span aria-hidden="true">·</span>
+              <span>English &amp; Kiswahili</span>
+              <span aria-hidden="true">·</span>
+              <span>{language === 'sw' ? 'Faragha Kwanza' : 'Privacy-First'}</span>
+            </div>
           </div>
         </div>
       </footer>

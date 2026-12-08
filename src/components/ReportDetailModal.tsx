@@ -494,7 +494,7 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
                     activeLangTab === 'en' ? report.complaintTextEn : report.complaintTextSw
                   )}`}
                   className="py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center justify-center space-x-1.5 shadow transition-all hover:scale-[1.02]"
-                  title="Send Official Email via Paystack/App client"
+                  title="Send Official Email via Email Client"
                 >
                   <Mail className="w-3.5 h-3.5" />
                   <span>Send Email</span>

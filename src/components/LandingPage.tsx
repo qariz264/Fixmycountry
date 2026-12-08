@@ -145,6 +145,76 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
+      {/* How It Works Section */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-teal-700 mb-1">
+              {language === 'sw' ? 'Mwongozo wa Haraka' : 'Simple Civic Process'}
+            </p>
+            <h2 className="text-2xl font-extrabold text-slate-900 font-serif">
+              {language === 'sw' ? 'Jinsi Inavyofanya Kazi' : 'How It Works'}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('how-it-works')}
+            className="text-sm font-bold text-teal-700 hover:underline inline-flex items-center gap-1 whitespace-nowrap self-start sm:self-auto"
+          >
+            <span>{language === 'sw' ? 'Soma mwongozo kamili' : 'Read full guide'}</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          {[
+            {
+              step: '01',
+              title: language === 'sw' ? 'Piga Picha na Eneo' : 'Snap & Pin Location',
+              desc:
+                language === 'sw'
+                  ? 'Pakia picha ya tatizo, chagua kaunti na mtaa au tumia GPS—bila kulazimika kujisajili.'
+                  : 'Upload a photo of the broken infrastructure and pin the county or ward—no account required.'
+            },
+            {
+              step: '02',
+              title: language === 'sw' ? 'Chagua Faragha Yako' : 'Stay Public or Anonymous',
+              desc:
+                language === 'sw'
+                  ? 'Ficha utambulisho wako au tumia lango la siri kwa visa nyeti na ufisadi.'
+                  : 'Hide your name on public posts or route sensitive abuse and corruption safely via our confidential portal.'
+            },
+            {
+              step: '03',
+              title: language === 'sw' ? 'Elekeza kwa Mamlaka' : 'Route to Authority',
+              desc:
+                language === 'sw'
+                  ? 'Mfumo unatambua wakala husika na kuandaa barua rasmi ya malalamiko papo hapo.'
+                  : 'We match the responsible national or county agency and draft a bilingual formal complaint automatically.'
+            },
+            {
+              step: '04',
+              title: language === 'sw' ? 'Thibitisha Utatuzi' : 'Verify the Repair',
+              desc:
+                language === 'sw'
+                  ? 'Kesi hufungwa tu baada ya picha mpya ya eneo lililorekebishwa kuthibitishwa na AI.'
+                  : 'Cases close only after an after-repair photo is uploaded and verified by AI for public inspection.'
+            }
+          ].map((item) => (
+            <div
+              key={item.step}
+              className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-2.5"
+            >
+              <span className="inline-block text-xs font-mono font-bold text-teal-700 tabular-nums">
+                {item.step}
+              </span>
+              <h3 className="text-base font-bold text-slate-900">{item.title}</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">{item.desc}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* Map Teaser Section */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="bg-gradient-to-br from-teal-50 via-white to-slate-50 text-slate-900 rounded-3xl p-6 sm:p-8 lg:p-10 border border-teal-200/80 relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-8 shadow-md">

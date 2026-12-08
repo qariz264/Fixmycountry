@@ -140,7 +140,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 onClick={openSupportModal}
                 className="h-9 px-3 flex items-center justify-center space-x-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 border border-amber-300 transition-colors text-xs font-bold shrink-0"
-                title="Donate towards system maintenance via Paystack"
+                title="Support system maintenance"
               >
                 <Heart className="w-3.5 h-3.5 text-amber-600 fill-amber-500/20" />
                 <span>{language === 'sw' ? 'Tusaidie' : 'Support Us'}</span>
