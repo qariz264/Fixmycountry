@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Lock, Mail, User, ShieldCheck, MapPin, LogOut, Loader2, CheckCircle2, UserCheck, KeyRound, RefreshCw, Send, AlertCircle } from 'lucide-react';
+import { X, Lock, Mail, User, ShieldCheck, MapPin, LogOut, Loader2, CheckCircle2, UserCheck, KeyRound, RefreshCw, Eye, EyeOff } from 'lucide-react';
 import { KENYA_COUNTIES } from '../data/initialData';
 import { UserProfile } from '../types';
 
@@ -33,6 +33,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [resetCodeInput, setResetCodeInput] = useState('');
   const [resetToken, setResetToken] = useState('');
   const [otpResent, setOtpResent] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [resendingCode, setResendingCode] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -417,7 +419,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl mb-2">
                 <button
                   type="button"
-                  onClick={() => { setMode('login'); setErrorMessage(''); setSuccessMessage(''); }}
+                  onClick={() => { setMode('login'); setShowPassword(false); setErrorMessage(''); setSuccessMessage(''); }}
                   className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all ${
                     mode === 'login'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
@@ -428,7 +430,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setMode('signup'); setErrorMessage(''); setSuccessMessage(''); }}
+                  onClick={() => { setMode('signup'); setShowPassword(false); setErrorMessage(''); setSuccessMessage(''); }}
                   className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all ${
                     mode === 'signup'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
@@ -457,10 +459,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {mode === 'forgot_password' && resetCodeSent && (
               <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-medium flex items-center space-x-2">
                 <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
-                <span>
+                <span className="break-all">
                   {otpResent
-                    ? (isSw ? `Msimbo mpya umetumwa kwa ${email}` : `New reset code sent to ${email}`)
-                    : (isSw ? `Msimbo umetumwa kwa ${email}` : `Reset code sent to ${email}`)}
+                    ? (isSw ? `Msimbo mpya umetumwa kwa "${email}"` : `New reset code sent to "${email}"`)
+                    : (isSw ? `Msimbo umetumwa kwa "${email}"` : `Reset code sent to "${email}"`)}
                 </span>
               </div>
             )}
@@ -484,8 +486,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
                   <span className="break-all">
                     {otpResent
-                      ? (isSw ? `Msimbo mpya umetumwa kwa ${pendingVerificationEmail || email}` : `New verification code sent to ${pendingVerificationEmail || email}`)
-                      : (isSw ? `Msimbo umetumwa kwa ${pendingVerificationEmail || email}` : `Verification code sent to ${pendingVerificationEmail || email}`)}
+                      ? (isSw ? `Msimbo mpya umetumwa kwa "${pendingVerificationEmail || email}"` : `New verification code sent to "${pendingVerificationEmail || email}"`)
+                      : (isSw ? `Msimbo umetumwa kwa "${pendingVerificationEmail || email}"` : `Verification code sent to "${pendingVerificationEmail || email}"`)}
                   </span>
                 </div>
 
@@ -623,14 +625,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <div className="relative">
                       <Lock className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
                       <input
-                        type="password"
+                        type={showPassword ? 'text' : 'password'}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder={mode === 'signup' ? 'At least 8 characters' : '••••••••'}
                         minLength={mode === 'signup' ? 8 : undefined}
-                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
+                        className="w-full pl-9 pr-10 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
                         required
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? (isSw ? 'Ficha nenosiri' : 'Hide password') : (isSw ? 'Onyesha nenosiri' : 'Show password')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 transition-colors"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
                     </div>
                   </div>
                 ) : mode === 'admin_setup' ? (
@@ -641,14 +651,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <div className="relative">
                       <Lock className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
                       <input
-                        type="password"
+                        type={showNewPassword ? 'text' : 'password'}
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         placeholder="Create strong admin password..."
-                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
+                        className="w-full pl-9 pr-10 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
                         required
                         minLength={8}
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword((prev) => !prev)}
+                        aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 transition-colors"
+                      >
+                        {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
                     </div>
                   </div>
                 ) : resetCodeSent ? (
@@ -689,14 +707,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       <div className="relative">
                         <Lock className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
                         <input
-                          type="password"
+                          type={showNewPassword ? 'text' : 'password'}
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
                           placeholder="Enter new password..."
-                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs bg-slate-50 text-slate-800 focus:bg-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          className="w-full pl-9 pr-10 py-2 rounded-xl border border-slate-200 text-xs bg-slate-50 text-slate-800 focus:bg-white focus:ring-2 focus:ring-teal-500 outline-none"
                           required
                           minLength={8}
                         />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewPassword((prev) => !prev)}
+                          aria-label={showNewPassword ? (isSw ? 'Ficha nenosiri' : 'Hide password') : (isSw ? 'Onyesha nenosiri' : 'Show password')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 transition-colors"
+                        >
+                          {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
                       </div>
                     </div>
                   </div>

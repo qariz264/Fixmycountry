@@ -201,6 +201,7 @@ export default function App() {
     }
   });
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [adminQuotaNotice, setAdminQuotaWarning] = useState<string | null>(null);
 
   const isAdmin = currentUser?.email?.toLowerCase() === 'stephenkariuki955@gmail.com';
   const actorId = currentUser?.id || getOrCreateBrowserActorId();
@@ -491,7 +492,7 @@ export default function App() {
           if (cachedReports.length > 0) {
             setReports(cachedReports);
           }
-          setSyncError(
+          setAdminQuotaWarning(
             'Cloud database daily free read quota has been reached (resets at midnight Pacific). Showing locally cached data.'
           );
           return;
@@ -579,7 +580,7 @@ export default function App() {
       }
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
-        setSyncError(
+        setAdminQuotaWarning(
           'Cloud database daily free read quota has been reached (resets at midnight Pacific).'
         );
         return;
@@ -696,7 +697,12 @@ export default function App() {
       }
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
-        setSyncError('Cloud database daily free quota has been reached (resets at midnight Pacific).');
+        setAdminQuotaWarning(
+          'Cloud database daily free quota has been reached (resets at midnight Pacific).'
+        );
+        if (!isAdmin) {
+          setSyncError('Unable to submit this update right now. Please try again shortly.');
+        }
       } else {
         console.error('Failed to resolve report:', err);
         setSyncError('Unable to mark report as resolved. Please ensure the uploaded photo passes AI verification.');
@@ -811,18 +817,32 @@ export default function App() {
         toggleDarkMode={toggleDarkMode}
       />
 
-      {syncError && (
-        <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-4">
-          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl px-4 py-2.5 text-xs font-semibold flex items-center justify-between">
-            <span>{syncError}</span>
-            <button
-              type="button"
-              onClick={() => setSyncError(null)}
-              className="text-amber-800 font-bold hover:underline ml-4"
-            >
-              Dismiss
-            </button>
-          </div>
+      {(syncError || (isAdmin && adminQuotaNotice)) && (
+        <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-4 space-y-2">
+          {isAdmin && adminQuotaNotice && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl px-4 py-2.5 text-xs font-semibold flex items-center justify-between">
+              <span>{adminQuotaNotice}</span>
+              <button
+                type="button"
+                onClick={() => setAdminQuotaWarning(null)}
+                className="text-amber-800 font-bold hover:underline ml-4"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+          {syncError && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl px-4 py-2.5 text-xs font-semibold flex items-center justify-between">
+              <span>{syncError}</span>
+              <button
+                type="button"
+                onClick={() => setSyncError(null)}
+                className="text-amber-800 font-bold hover:underline ml-4"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </div>
       )}
 

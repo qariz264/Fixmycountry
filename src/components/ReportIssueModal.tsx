@@ -18,6 +18,7 @@ import { KENYA_COUNTIES } from '../data/initialData';
 import { getAuthorityForCategory, detectRoadAuthority, getCategoryAuthorityGuidance, ALL_AUTHORITIES } from '../utils/authorityMatcher';
 import { searchKenyanLocations, LocationSuggestion, KENYAN_LOCATION_SUGGESTIONS } from '../data/kenyanLocations';
 import { compressImageFile, isShareableMediaUrl } from '../utils/imageUtils';
+import { isFirestoreQuotaError } from '../firebase';
 
 interface ReportIssueModalProps {
   isOpen: boolean;
@@ -392,7 +393,16 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       setLocationSearchQuery('');
       onClose();
     } catch (err: any) {
-      setSubmitError(err?.message || (language === 'sw' ? 'Imeshindwa kuhifadhi ripoti. Tafadhali jaribu tena.' : 'Failed to publish report to the public registry. Please try again.'));
+      const isUserAdmin = currentUser?.email?.toLowerCase() === 'stephenkariuki955@gmail.com';
+      if (isFirestoreQuotaError(err) && !isUserAdmin) {
+        setSubmitError(
+          language === 'sw'
+            ? 'Mfumo una shughuli nyingi kwa sasa. Tafadhali jaribu tena baada ya dakika chache.'
+            : 'Service is temporarily busy. Please try again in a few minutes.'
+        );
+      } else {
+        setSubmitError(err?.message || (language === 'sw' ? 'Imeshindwa kuhifadhi ripoti. Tafadhali jaribu tena.' : 'Failed to publish report to the public registry. Please try again.'));
+      }
     } finally {
       setSubmitting(false);
     }

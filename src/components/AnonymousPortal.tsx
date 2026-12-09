@@ -28,6 +28,7 @@ import { IssueReport, IssueCategory } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
 import { compressImageFile, isShareableMediaUrl } from '../utils/imageUtils';
 import { lookupConfidentialReportInFirestore } from '../utils/firestoreReports';
+import { isFirestoreQuotaError } from '../firebase';
 import { ReportCard } from './ReportCard';
 
 interface AnonymousPortalProps {
@@ -179,7 +180,15 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
       setUploadedMedia([]);
     } catch (err: any) {
       console.error('Error submitting sensitive report:', err);
-      setPortalError(err?.message || 'Failed to save report. Please try again.');
+      if (isFirestoreQuotaError(err)) {
+        setPortalError(
+          isSw
+            ? 'Mfumo una shughuli nyingi kwa sasa. Tafadhali jaribu tena baada ya dakika chache.'
+            : 'Service is temporarily busy. Please try again in a few minutes.'
+        );
+      } else {
+        setPortalError(err?.message || 'Failed to save report. Please try again.');
+      }
     } finally {
       setSubmitting(false);
     }

@@ -1,6 +1,8 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 
+import { isFirestoreQuotaError } from '../firebase';
+
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
@@ -18,6 +20,12 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    if (isFirestoreQuotaError(error)) {
+      return {
+        hasError: true,
+        message: 'Service is temporarily busy. Please refresh the page in a moment.'
+      };
+    }
     let readable = error?.message || 'An unexpected error occurred.';
     try {
       const parsed = JSON.parse(readable);
