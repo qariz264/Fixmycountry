@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
-import { onAuthStateChanged, signInWithPopup } from 'firebase/auth';
-import { auth, googleProvider, isFirestoreQuotaError } from './firebase';
+import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
+import {
+  ADMIN_EMAIL,
+  auth,
+  isFirestoreQuotaError,
+  isVerifiedFirebaseAdminUser,
+  verifyGoogleAdminPopup
+} from './firebase';
 import { Header } from './components/Header';
 import { LandingPage } from './components/LandingPage';
 
@@ -202,15 +208,14 @@ export default function App() {
   });
   const [syncError, setSyncError] = useState<string | null>(null);
   const [adminQuotaNotice, setAdminQuotaWarning] = useState<string | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(auth.currentUser);
+  const [verifyingAdminGate, setVerifyingAdminGate] = useState(false);
+  const [adminGateError, setAdminGateError] = useState<string | null>(null);
 
-  const isAdmin = currentUser?.email?.toLowerCase() === 'stephenkariuki955@gmail.com';
+  const isFirebaseAdmin = isVerifiedFirebaseAdminUser(firebaseUser);
+  const isAdmin =
+    currentUser?.email?.toLowerCase() === ADMIN_EMAIL || isFirebaseAdmin;
   const actorId = currentUser?.id || getOrCreateBrowserActorId();
-
-  useEffect(() => {
-    if (activeTab === 'admin' && !isAdmin) {
-      navigateToTab('landing');
-    }
-  }, [activeTab, isAdmin, navigateToTab]);
 
   // Dynamic per-route SEO metadata & canonical www URL sync
   useEffect(() => {
@@ -250,9 +255,47 @@ export default function App() {
 
   const handleLogout = () => {
     setCurrentUser(null);
+    setAdminGateError(null);
     try {
       localStorage.removeItem('fmc_user');
     } catch {}
+    signOut(auth).catch(() => {});
+  };
+
+  const handleVerifyAdminGate = async () => {
+    if (verifyingAdminGate) return;
+    setAdminGateError(null);
+    setVerifyingAdminGate(true);
+    try {
+      const verifiedUser = await verifyGoogleAdminPopup();
+      setFirebaseUser(verifiedUser);
+      if (!currentUser) {
+        const adminProfile: UserProfile = {
+          id: verifiedUser.uid,
+          name: verifiedUser.displayName || 'Stephen Kariuki (Admin)',
+          username: 'stephenkariuki',
+          email: verifiedUser.email || ADMIN_EMAIL,
+          county: 'Nairobi',
+          emailVerified: true,
+          reputationScore: 500,
+          reportsSubmitted: 0,
+          reportsResolved: 0,
+          commentsMade: 0,
+          bookmarkedReportIds: [],
+          isGuest: false
+        };
+        setCurrentUser(adminProfile);
+        try {
+          localStorage.setItem('fmc_user', JSON.stringify(adminProfile));
+        } catch {}
+      }
+    } catch (err: any) {
+      setAdminGateError(
+        err?.message || 'Unable to verify Google Admin session. Please try again.'
+      );
+    } finally {
+      setVerifyingAdminGate(false);
+    }
   };
 
   // Data State (cache-first for zero unnecessary visitor Firestore reads)
@@ -334,7 +377,8 @@ export default function App() {
     let cancelled = false;
     let dailyTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const unsubscribeAuth = onAuthStateChanged(auth, () => {
+    const unsubscribeAuth = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
       if (pendingExpiredIdsRef.current.length > 0) {
         attemptAdminPurge(pendingExpiredIdsRef.current);
       }
@@ -513,22 +557,9 @@ export default function App() {
       throw new Error('Only authorized administrators can request live analytics refreshes.');
     }
 
-    let fbUser = auth.currentUser;
-    if (
-      !fbUser ||
-      fbUser.email?.toLowerCase() !== 'stephenkariuki955@gmail.com' ||
-      !fbUser.emailVerified
-    ) {
-      const signInRes = await signInWithPopup(auth, googleProvider);
-      fbUser = signInRes.user;
-      if (
-        !fbUser ||
-        fbUser.email?.toLowerCase() !== 'stephenkariuki955@gmail.com' ||
-        !fbUser.emailVerified
-      ) {
-        throw new Error('Verified administrator Google account is required to refresh live statistics.');
-      }
-    }
+    const fbUser = isVerifiedFirebaseAdminUser(auth.currentUser)
+      ? auth.currentUser!
+      : await verifyGoogleAdminPopup();
 
     const freshReports = await fetchAnalyticsReportsFromFirestore();
     const freshStats = computeAnalyticsStats(freshReports, authoritiesRef.current);
@@ -815,6 +846,7 @@ export default function App() {
         user={currentUser}
         isDarkMode={isDarkMode}
         toggleDarkMode={toggleDarkMode}
+        isAdminOverride={isAdmin}
       />
 
       {(syncError || (isAdmin && adminQuotaNotice)) && (
@@ -913,15 +945,57 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'admin' && isAdmin && (
-            <AdminDashboard
-              reports={reports}
-              authorities={authorities}
-              openReportDetail={(report) => setSelectedReportDetail(report)}
-              onUpdateReportStatus={handleUpdateReportStatus}
-              onDeleteReport={handleDeleteReport}
-              language={language}
-            />
+          {activeTab === 'admin' && (
+            isAdmin ? (
+              <AdminDashboard
+                reports={reports}
+                authorities={authorities}
+                openReportDetail={(report) => setSelectedReportDetail(report)}
+                onUpdateReportStatus={handleUpdateReportStatus}
+                onDeleteReport={handleDeleteReport}
+                language={language}
+              />
+            ) : (
+              <div className="max-w-lg mx-auto px-4 py-16">
+                <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-5 text-center">
+                  <h1 className="text-xl font-bold font-serif text-slate-900">
+                    Administrator Verification Required
+                  </h1>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Verify your administrator account ({ADMIN_EMAIL}) with Google or sign in with your administrator credentials to open the moderation console.
+                  </p>
+                  {adminGateError && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs text-left font-medium">
+                      {adminGateError}
+                    </div>
+                  )}
+                  <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
+                    <button
+                      type="button"
+                      onClick={handleVerifyAdminGate}
+                      disabled={verifyingAdminGate}
+                      className="px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs transition-colors disabled:opacity-50"
+                    >
+                      {verifyingAdminGate ? 'Verifying...' : 'Verify with Google Admin'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsAuthModalOpen(true)}
+                      className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition-colors"
+                    >
+                      Sign In with Password
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('landing')}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 hover:underline"
+                  >
+                    Return to Home
+                  </button>
+                </div>
+              </div>
+            )
           )}
 
           {activeTab === 'about' && (

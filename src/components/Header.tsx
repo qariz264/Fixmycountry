@@ -32,6 +32,7 @@ interface HeaderProps {
   openSupportModal?: () => void;
   isDarkMode?: boolean;
   toggleDarkMode?: () => void;
+  isAdminOverride?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -43,13 +44,14 @@ export const Header: React.FC<HeaderProps> = ({
   user,
   openAuthModal,
   openAiAssistant,
-  openSupportModal
+  openSupportModal,
+  isAdminOverride = false
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const isLoggedIn = Boolean(user);
   const userName = user?.name || (language === 'sw' ? 'Ingia' : 'Sign In');
 
-  const isAdmin = user?.email?.toLowerCase() === 'stephenkariuki955@gmail.com';
+  const isAdmin = isAdminOverride || user?.email?.toLowerCase() === 'stephenkariuki955@gmail.com';
 
   const navItems = [
     { id: 'landing', label: language === 'sw' ? 'Nyumbani' : 'Home' },

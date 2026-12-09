@@ -240,13 +240,12 @@ export const apiApp = express();
 apiApp.disable('x-powered-by');
 apiApp.set('trust proxy', 1);
 
-// Global security headers (iframe-safe for preview embedding)
+// Global security headers (without COOP so Firebase signInWithPopup retains popup window communication)
 apiApp.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   next();
 });
 

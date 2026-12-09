@@ -25,8 +25,8 @@ import {
   Clock,
   Loader2
 } from 'lucide-react';
-import { onAuthStateChanged, signInWithPopup, User as FirebaseUser } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import { auth, isVerifiedFirebaseAdminUser, verifyGoogleAdminPopup } from '../firebase';
 import { IssueReport, AuthorityInfo, UserProfile } from '../types';
 import { compressImageFile, DEFAULT_REPORT_PHOTO_FALLBACK } from '../utils/imageUtils';
 import { ResolutionAiVerificationInput } from '../utils/firestoreReports';
@@ -78,25 +78,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(auth.currentUser);
   const [connectingAdminAuth, setConnectingAdminAuth] = useState(false);
+  const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
 
   useEffect(() => {
     return onAuthStateChanged(auth, (u) => {
       setFirebaseUser(u);
+      if (isVerifiedFirebaseAdminUser(u)) {
+        setAdminAuthError(null);
+      }
     });
   }, []);
 
-  const isFirebaseAdminVerified =
-    firebaseUser?.email?.toLowerCase() === 'stephenkariuki955@gmail.com' &&
-    firebaseUser?.emailVerified;
+  const isFirebaseAdminVerified = isVerifiedFirebaseAdminUser(firebaseUser);
 
   const ensureFirebaseAdminSession = async (): Promise<boolean> => {
-    if (isFirebaseAdminVerified) return true;
+    if (isFirebaseAdminVerified) {
+      setAdminAuthError(null);
+      return true;
+    }
+    setAdminAuthError(null);
     setConnectingAdminAuth(true);
     try {
-      const res = await signInWithPopup(auth, googleProvider);
-      return res.user?.email?.toLowerCase() === 'stephenkariuki955@gmail.com';
-    } catch (err) {
-      console.error('Admin Google verification cancelled or failed:', err);
+      const verifiedUser = await verifyGoogleAdminPopup();
+      setFirebaseUser(verifiedUser);
+      return true;
+    } catch (err: any) {
+      setAdminAuthError(
+        err?.message || 'Unable to verify Google Admin session. Please try again.'
+      );
       return false;
     } finally {
       setConnectingAdminAuth(false);
@@ -151,7 +160,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     const ok = await ensureFirebaseAdminSession();
-    if (!ok) return;
+    if (!ok) {
+      setResolveError('Google Admin verification is required before marking a report resolved.');
+      return;
+    }
 
     setVerifyingResolvePhoto(true);
     setResolveAiResult(null);
@@ -369,19 +381,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </div>
 
       {!isFirebaseAdminVerified && (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
-          <div>
-            <strong className="block font-bold">Verify Google Admin Session for Cloud Moderation</strong>
-            <span className="text-amber-800">Sign in once with your Google admin account (stephenkariuki955@gmail.com) to update case statuses or delete reports in the cloud database.</span>
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-3 text-xs text-amber-900">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <strong className="block font-bold">Verify Google Admin Session for Cloud Moderation</strong>
+              <span className="text-amber-800">
+                Sign in once with your Google admin account (stephenkariuki955@gmail.com) to update case statuses or delete reports in the cloud database.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={ensureFirebaseAdminSession}
+              disabled={connectingAdminAuth}
+              className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold shrink-0 transition-colors disabled:opacity-50"
+            >
+              {connectingAdminAuth ? 'Verifying...' : 'Verify Google Admin'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={ensureFirebaseAdminSession}
-            disabled={connectingAdminAuth}
-            className="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold shrink-0 transition-colors disabled:opacity-50"
-          >
-            {connectingAdminAuth ? 'Connecting...' : 'Verify Google Admin'}
-          </button>
+          {adminAuthError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start justify-between gap-3">
+              <div className="flex items-start space-x-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{adminAuthError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminAuthError(null)}
+                className="text-[11px] font-bold text-rose-700 hover:underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </div>
       )}
 

@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   Firestore,
   doc,
@@ -10,6 +10,8 @@ import {
   persistentMultipleTabManager
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+
+export const ADMIN_EMAIL = 'stephenkariuki955@gmail.com';
 
 const app = initializeApp(firebaseConfig);
 
@@ -31,6 +33,81 @@ try {
 export const db = dbInstance;
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({
+  prompt: 'select_account',
+  login_hint: ADMIN_EMAIL
+});
+
+export function isVerifiedFirebaseAdminUser(user: User | null | undefined): boolean {
+  return Boolean(
+    user &&
+      user.email?.toLowerCase() === ADMIN_EMAIL &&
+      user.emailVerified
+  );
+}
+
+function mapFirebaseAdminAuthError(err: unknown): Error {
+  const code = typeof (err as any)?.code === 'string' ? (err as any).code : '';
+  const hostname =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'this domain';
+
+  if (code === 'auth/unauthorized-domain') {
+    return new Error(
+      `Domain "${hostname}" is not authorized in Firebase Authentication. Add "${hostname}" under Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+    );
+  }
+  if (code === 'auth/popup-blocked') {
+    return new Error(
+      'Your browser blocked the Google sign-in popup. Allow popups for this site and click Verify Google Admin again.'
+    );
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return new Error(
+      'The Google verification popup closed before completing sign-in. Allow popups and third-party site data for this domain, then try again.'
+    );
+  }
+  if (code === 'auth/network-request-failed') {
+    return new Error('Network error while contacting Google Authentication. Check your connection and retry.');
+  }
+  if (err instanceof Error && err.message) {
+    return err;
+  }
+  return new Error('Unable to complete Google Admin verification. Please try again.');
+}
+
+let pendingAdminPopupPromise: Promise<User> | null = null;
+
+export async function verifyGoogleAdminPopup(): Promise<User> {
+  if (isVerifiedFirebaseAdminUser(auth.currentUser) && auth.currentUser) {
+    return auth.currentUser;
+  }
+  if (pendingAdminPopupPromise) {
+    return pendingAdminPopupPromise;
+  }
+
+  pendingAdminPopupPromise = (async () => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const user = result.user;
+      if (!isVerifiedFirebaseAdminUser(user)) {
+        const signedInEmail = user?.email || 'another account';
+        await signOut(auth).catch(() => {});
+        throw new Error(
+          `Signed in with "${signedInEmail}". Please select "${ADMIN_EMAIL}" in the Google account chooser.`
+        );
+      }
+      return user;
+    } catch (err) {
+      throw mapFirebaseAdminAuthError(err);
+    } finally {
+      pendingAdminPopupPromise = null;
+    }
+  })();
+
+  return pendingAdminPopupPromise;
+}
 
 export const FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
 
