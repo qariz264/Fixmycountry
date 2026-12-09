@@ -47,7 +47,7 @@ interface AdminDashboardProps {
     photoUrl?: string,
     aiVerification?: ResolutionAiVerificationInput
   ) => Promise<void> | void;
-  onDeleteReport: (reportId: string) => void;
+  onDeleteReport: (reportId: string) => Promise<void> | void;
   language: 'en' | 'sw';
 }
 
@@ -65,7 +65,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [usersList, setUsersList] = useState<any[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [userActionNotice, setUserActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [reportActionNotice, setReportActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [pendingDeleteReport, setPendingDeleteReport] = useState<{ id: string; refNum: string; title: string } | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pendingSuspensionUser, setPendingSuspensionUser] = useState<{
+    user: any;
+    isCurrentlySuspended: boolean;
+    reason: string;
+  } | null>(null);
+  const [updatingSuspension, setUpdatingSuspension] = useState(false);
 
   // Admin Resolve Modal with Device Image Upload & AI Verification
   const [resolvingReport, setResolvingReport] = useState<IssueReport | null>(null);
@@ -240,41 +249,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   }, [activeSubTab, isFirebaseAdminVerified]);
 
-  const handleDeleteClick = async (reportId: string, refNum: string) => {
-    if (window.confirm(`Are you sure you want to delete report ${refNum || reportId}? This action cannot be undone.`)) {
-      const ok = await ensureFirebaseAdminSession();
-      if (!ok) return;
-      setDeletingId(reportId);
-      try {
-        await onDeleteReport(reportId);
-      } finally {
-        setTimeout(() => setDeletingId(null), 500);
-      }
+  const handleDeleteClick = (reportId: string, refNum: string, title = '') => {
+    if (deletingId) return;
+    setDeleteError(null);
+    setReportActionNotice(null);
+    setPendingDeleteReport({ id: reportId, refNum, title });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteReport || deletingId) return;
+    setDeleteError(null);
+
+    const ok = await ensureFirebaseAdminSession();
+    if (!ok) {
+      setDeleteError('Google Admin verification (stephenkariuki955@gmail.com) is required before deleting a report.');
+      return;
+    }
+
+    const target = pendingDeleteReport;
+    setDeletingId(target.id);
+    try {
+      await onDeleteReport(target.id);
+      setPendingDeleteReport(null);
+      setReportActionNotice({
+        type: 'success',
+        text: `Report ${target.refNum || target.id} was deleted permanently.`
+      });
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Unable to delete this report. Please verify Google Admin and try again.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
-  const handleToggleUserSuspension = async (user: any) => {
+  const handleToggleUserSuspension = (user: any) => {
     if (user.email === 'stephenkariuki955@gmail.com') {
       setUserActionNotice({ type: 'error', text: 'Main administrator account cannot be suspended.' });
       return;
     }
+    setUserActionNotice(null);
+    setPendingSuspensionUser({
+      user,
+      isCurrentlySuspended: !!user.isSuspended,
+      reason: 'Violation of community reporting guidelines'
+    });
+  };
+
+  const handleConfirmUserSuspension = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingSuspensionUser || updatingSuspension) return;
 
     const ok = await ensureFirebaseAdminSession();
-    if (!ok || !auth.currentUser) return;
-
-    const isCurrentlySuspended = !!user.isSuspended;
-    let reason = '';
-    if (!isCurrentlySuspended) {
-      const inputReason = window.prompt(
-        `Enter suspension reason for ${user.name} (${user.email}):`,
-        'Violation of community reporting guidelines'
-      );
-      if (inputReason === null) return; // cancelled by admin
-      reason = inputReason || 'Violation of community reporting guidelines';
-    } else {
-      if (!window.confirm(`Reactivate user account for ${user.name} (${user.email})?`)) return;
+    if (!ok || !auth.currentUser) {
+      setPendingSuspensionUser(null);
+      return;
     }
 
+    const { user, isCurrentlySuspended, reason } = pendingSuspensionUser;
+    setUpdatingSuspension(true);
     try {
       const token = await auth.currentUser.getIdToken();
       const res = await fetch(`/api/admin/users/${user.id}/toggle-suspension`, {
@@ -283,19 +315,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ isSuspended: !isCurrentlySuspended, suspensionReason: reason })
+        body: JSON.stringify({
+          isSuspended: !isCurrentlySuspended,
+          suspensionReason: isCurrentlySuspended ? '' : (reason.trim() || 'Violation of community reporting guidelines')
+        })
       });
       if (res.ok) {
         const data = await res.json();
+        setPendingSuspensionUser(null);
         setUserActionNotice({ type: 'success', text: data.message || 'User account status updated.' });
         fetchUsers(false);
       } else {
         const err = await res.json().catch(() => ({}));
         setUserActionNotice({ type: 'error', text: err.error || 'Failed to update user status.' });
+        setPendingSuspensionUser(null);
       }
     } catch (err) {
       console.error('Error toggling suspension:', err);
       setUserActionNotice({ type: 'error', text: 'Error updating user suspension status.' });
+      setPendingSuspensionUser(null);
+    } finally {
+      setUpdatingSuspension(false);
     }
   };
 
@@ -430,6 +470,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         />
       </div>
 
+      {reportActionNotice && (
+        <div
+          className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between ${
+            reportActionNotice.type === 'success'
+              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border border-red-200 text-red-800'
+          }`}
+        >
+          <span>{reportActionNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setReportActionNotice(null)}
+            className="ml-3 text-[11px] font-bold hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Moderation Queue SubTab */}
       {activeSubTab === 'moderation' && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
@@ -482,11 +541,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleDeleteClick(report.id, report.referenceNumber)}
-                      className="p-2 rounded-lg bg-red-50 text-red-600 dark:bg-red-950/60 text-xs font-bold hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors"
+                      type="button"
+                      onClick={() => handleDeleteClick(report.id, report.referenceNumber, report.title)}
+                      disabled={deletingId === report.id}
+                      className="p-2 rounded-lg bg-red-50 text-red-600 dark:bg-red-950/60 text-xs font-bold hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors disabled:opacity-50"
                       title="Delete Report"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      {deletingId === report.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
@@ -640,11 +701,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             View
                           </button>
                           <button
-                            onClick={() => handleDeleteClick(r.id, r.referenceNumber)}
-                            className="p-1.5 rounded bg-red-50 hover:bg-red-100 dark:bg-red-950/60 text-red-600 dark:hover:bg-red-900/60 transition-colors"
+                            type="button"
+                            onClick={() => handleDeleteClick(r.id, r.referenceNumber, r.title)}
+                            disabled={deletingId === r.id}
+                            className="p-1.5 rounded bg-red-50 hover:bg-red-100 dark:bg-red-950/60 text-red-600 dark:hover:bg-red-900/60 transition-colors disabled:opacity-50"
                             title="Delete Report permanently"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {deletingId === r.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                           </button>
                         </div>
                       </td>
@@ -992,6 +1055,137 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Delete Report Confirmation Modal (iframe-safe replacement for window.confirm) */}
+      {pendingDeleteReport && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-2 text-red-600">
+                <Trash2 className="w-5 h-5" />
+                <h3 className="font-bold text-base text-slate-900">Delete Report Permanently</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => !deletingId && setPendingDeleteReport(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-600 space-y-2">
+              <p>
+                Are you sure you want to permanently delete report{' '}
+                <span className="font-mono font-bold text-slate-900">
+                  {pendingDeleteReport.refNum || pendingDeleteReport.id}
+                </span>
+                ? This action cannot be undone.
+              </p>
+              {pendingDeleteReport.title && (
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-800">
+                  {pendingDeleteReport.title}
+                </div>
+              )}
+            </div>
+
+            {deleteError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start space-x-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end space-x-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteReport(null)}
+                disabled={Boolean(deletingId)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={Boolean(deletingId)}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow flex items-center space-x-1.5 disabled:opacity-50"
+              >
+                {deletingId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                <span>{deletingId ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Suspend / Reactivate User Confirmation Modal */}
+      {pendingSuspensionUser && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmUserSuspension}
+            className="bg-white rounded-3xl border border-slate-200 w-full max-w-md p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-bold text-base text-slate-900">
+                {pendingSuspensionUser.isCurrentlySuspended ? 'Reactivate User Account' : 'Suspend User Account'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => !updatingSuspension && setPendingSuspensionUser(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              {pendingSuspensionUser.isCurrentlySuspended
+                ? `Restore platform access for ${pendingSuspensionUser.user.name} (${pendingSuspensionUser.user.email})?`
+                : `Enter a suspension reason for ${pendingSuspensionUser.user.name} (${pendingSuspensionUser.user.email}):`}
+            </p>
+
+            {!pendingSuspensionUser.isCurrentlySuspended && (
+              <input
+                type="text"
+                value={pendingSuspensionUser.reason}
+                onChange={(e) =>
+                  setPendingSuspensionUser((prev) => (prev ? { ...prev, reason: e.target.value } : null))
+                }
+                placeholder="Violation of community reporting guidelines"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 focus:ring-2 focus:ring-teal-500 outline-none"
+                required
+              />
+            )}
+
+            <div className="flex items-center justify-end space-x-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingSuspensionUser(null)}
+                disabled={updatingSuspension}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updatingSuspension}
+                className={`px-4 py-2 rounded-xl text-white font-bold text-xs shadow disabled:opacity-50 ${
+                  pendingSuspensionUser.isCurrentlySuspended
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {updatingSuspension
+                  ? 'Updating...'
+                  : pendingSuspensionUser.isCurrentlySuspended
+                    ? 'Reactivate Account'
+                    : 'Suspend Account'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

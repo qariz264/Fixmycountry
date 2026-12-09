@@ -1013,6 +1013,9 @@ export async function deleteReportInFirestore(reportId: string): Promise<void> {
   const path = `reports/${reportId}`;
   try {
     await deleteDoc(doc(db, 'reports', reportId));
+    if (lastPublicSnapshotReports) {
+      lastPublicSnapshotReports = lastPublicSnapshotReports.filter((r) => r.id !== reportId);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

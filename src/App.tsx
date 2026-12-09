@@ -813,12 +813,19 @@ export default function App() {
       if (selectedReportDetail?.id === reportId) {
         setSelectedReportDetail(null);
       }
+      setSyncError(null);
     } catch (err) {
       console.error('Failed to delete report:', err);
-      setSyncError(
-        'Admin cloud verification required to delete reports. Connect your Google admin session in the Admin dashboard.'
-      );
-      throw err;
+      if (isFirestoreQuotaError(err)) {
+        const msg = 'Cloud database daily free write/delete quota has been reached. Please try again after quota resets.';
+        setAdminQuotaWarning(msg);
+        throw new Error(msg);
+      }
+      const rawMessage = err instanceof Error ? err.message : String(err || '');
+      const readableMessage = rawMessage.toLowerCase().includes('permission')
+        ? 'Google Admin cloud verification is required to delete reports. Click Verify Google Admin and sign in with stephenkariuki955@gmail.com.'
+        : 'Unable to delete this report from the cloud database right now. Please try again.';
+      throw new Error(readableMessage);
     }
   };
 
