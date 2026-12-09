@@ -46,6 +46,8 @@ interface SendVerificationEmailResult {
   error?: string;
 }
 
+let cachedWorkingResendRoute: { apiKey: string; fromAddress: string } | null = null;
+
 async function sendVerificationEmail(
   recipientEmail: string,
   code: string,
@@ -72,52 +74,53 @@ async function sendVerificationEmail(
     ? 'Use the 6-digit code below to reset your FixMyCountry account password:'
     : 'Use the 6-digit code below to verify your email and activate your FixMyCountry account:';
 
-  const htmlBody = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 14px; background-color: #ffffff;">
-      <div style="margin-bottom: 20px;">
-        <h1 style="color: #0f766e; margin: 0; font-size: 20px; font-weight: 800;">FixMyCountry Kenya</h1>
-        <p style="color: #64748b; font-size: 13px; margin: 4px 0 0;">${headline}</p>
-      </div>
-      <p style="font-size: 14px; color: #334155; margin: 0 0 12px;">Hello ${recipientName ? recipientName : 'Citizen'},</p>
-      <p style="font-size: 14px; color: #334155; line-height: 1.5; margin: 0 0 22px;">${intro}</p>
-      <div style="text-align: center; margin: 22px 0;">
-        <div style="display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #0f766e; background-color: #f0fdfa; border: 1px solid #99f6e4; padding: 14px 28px; border-radius: 10px;">
-          ${code}
-        </div>
-      </div>
-      <p style="font-size: 12px; color: #64748b; line-height: 1.5; margin: 0;">
-        This code expires in 15 minutes. If you did not request it, you can safely ignore this email.
-      </p>
-      <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0 14px;" />
-      <p style="font-size: 11px; color: #94a3b8; margin: 0;">
-        FixMyCountry Kenya • www.fixmycountry.co.ke
-      </p>
-    </div>
-  `;
+  const htmlBody = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;max-width:460px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#fff"><h1 style="color:#0f766e;margin:0 0 4px;font-size:19px;font-weight:800">FixMyCountry Kenya</h1><p style="color:#64748b;font-size:13px;margin:0 0 18px">${headline}</p><p style="font-size:14px;color:#334155;margin:0 0 10px">Hello ${recipientName || 'Citizen'},</p><p style="font-size:14px;color:#334155;line-height:1.5;margin:0 0 20px">${intro}</p><div style="text-align:center;margin:20px 0"><div style="display:inline-block;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:32px;font-weight:800;letter-spacing:8px;color:#0f766e;background:#f0fdfa;border:1px solid #99f6e4;padding:12px 26px;border-radius:10px">${code}</div></div><p style="font-size:12px;color:#64748b;margin:0">Expires in 15 minutes. If you did not request this, ignore this email.</p></div>`;
+
+  const trySend = async (apiKey: string, fromAddress: string) => {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [recipientEmail],
+        subject,
+        html: htmlBody
+      }),
+      signal: AbortSignal.timeout(6500)
+    });
+    const data: any = await response.json().catch(() => null);
+    return { response, data };
+  };
+
+  // Fast path: reuse verified working sender & key directly in a single request
+  if (cachedWorkingResendRoute) {
+    try {
+      const { response, data } = await trySend(
+        cachedWorkingResendRoute.apiKey,
+        cachedWorkingResendRoute.fromAddress
+      );
+      if (response.ok && data?.id) {
+        return { success: true, resendSent: true };
+      }
+      cachedWorkingResendRoute = null;
+    } catch {
+      cachedWorkingResendRoute = null;
+    }
+  }
 
   let lastError = 'Failed to deliver email.';
 
   for (const apiKey of apiKeys) {
     for (const fromAddress of senders) {
       try {
-        const response = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            from: fromAddress,
-            to: [recipientEmail],
-            subject,
-            html: htmlBody
-          })
-        });
-
-        const data: any = await response.json().catch(() => null);
+        const { response, data } = await trySend(apiKey, fromAddress);
 
         if (response.ok && data?.id) {
-          console.log(`[RESEND REAL EMAIL SUCCESS] Dispatched OTP to ${recipientEmail} from ${fromAddress} (ID: ${data.id})`);
+          cachedWorkingResendRoute = { apiKey, fromAddress };
+          console.log(`[RESEND EMAIL SENT] OTP dispatched to ${recipientEmail} from ${fromAddress} (ID: ${data.id})`);
           return { success: true, resendSent: true };
         }
 
@@ -125,7 +128,6 @@ async function sendVerificationEmail(
         console.warn(`[RESEND NOTICE] Attempt with ${fromAddress} failed (${response.status}): ${errorMsg}`);
         lastError = errorMsg;
 
-        // Only try alternate sender if the failure is related to the sender domain
         const isSenderDomainIssue =
           response.status === 403 ||
           errorMsg.toLowerCase().includes('domain') ||
@@ -159,6 +161,16 @@ function hashPassword(plain: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
   return `${salt}:${derived}`;
+}
+
+function hashPasswordAsync(plain: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16).toString('hex');
+    crypto.scrypt(plain, salt, 64, (err, derived) => {
+      if (err) return reject(err);
+      resolve(`${salt}:${derived.toString('hex')}`);
+    });
+  });
 }
 
 function verifyPasswordHash(plain: string, storedHash: string): boolean {
@@ -344,17 +356,27 @@ apiApp.post('/api/auth/signup', async (req, res) => {
   const cleanEmail = email.trim().toLowerCase();
   const cleanName = fullName.trim().slice(0, 120);
   const existing = usersStore.find((u) => u.email.toLowerCase() === cleanEmail);
+  if (existing?.emailVerified) {
+    return res.status(400).json({ error: 'An account with this email address already exists. Please log in.' });
+  }
 
-  const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+  const verificationCode = crypto.randomInt(100000, 1000000).toString();
   const username = cleanEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_');
-  const hashed = hashPassword(password);
+
+  // Hash password in parallel with dispatching OTP email to minimize latency
+  const [hashed, dispatchResult] = await Promise.all([
+    hashPasswordAsync(password),
+    sendVerificationEmail(cleanEmail, verificationCode, cleanName, 'verify')
+  ]);
+
+  if (!dispatchResult.resendSent) {
+    return res.status(400).json({
+      error: `Could not send verification email to ${cleanEmail}: ${dispatchResult.error || 'delivery failed'}. Please check your email address.`
+    });
+  }
 
   let targetUser: StoredUser;
-
   if (existing) {
-    if (existing.emailVerified) {
-      return res.status(400).json({ error: 'An account with this email address already exists. Please log in.' });
-    }
     existing.name = cleanName;
     existing.passwordHash = hashed;
     existing.county = typeof county === 'string' && county.trim() ? county.trim().slice(0, 80) : (existing.county || 'Nairobi');
@@ -378,17 +400,6 @@ apiApp.post('/api/auth/signup', async (req, res) => {
     usersStore.push(targetUser);
   }
 
-  const dispatchResult = await sendVerificationEmail(targetUser.email, verificationCode, targetUser.name);
-
-  if (!dispatchResult.resendSent) {
-    if (!existing) {
-      usersStore = usersStore.filter((u) => u.email.toLowerCase() !== targetUser.email.toLowerCase());
-    }
-    return res.status(400).json({
-      error: `Could not send verification email to ${targetUser.email}: ${dispatchResult.error || 'delivery failed'}. Please check your email address.`
-    });
-  }
-
   const verificationToken = createVerificationToken({
     email: targetUser.email,
     name: targetUser.name,
@@ -403,7 +414,7 @@ apiApp.post('/api/auth/signup', async (req, res) => {
     email: targetUser.email,
     resendSent: true,
     verificationToken,
-    message: `A 6-digit verification code has been sent directly to ${targetUser.email}. Please check your inbox (and spam folder) to complete registration.`
+    message: `Verification code sent to ${targetUser.email}`
   });
 });
 
@@ -642,7 +653,7 @@ apiApp.post('/api/auth/request-password-reset', async (req, res) => {
     return res.status(404).json({ error: 'No account found registered with this email address.' });
   }
 
-  const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+  const resetCode = crypto.randomInt(100000, 1000000).toString();
   const dispatchResult = await sendVerificationEmail(user.email, resetCode, user.name, 'reset');
   if (!dispatchResult.resendSent) {
     return res.status(400).json({
@@ -661,7 +672,7 @@ apiApp.post('/api/auth/request-password-reset', async (req, res) => {
   return res.json({
     success: true,
     verificationToken,
-    message: `A 6-digit password reset code has been sent to ${user.email}.`
+    message: `Reset code sent to ${user.email}`
   });
 });
 

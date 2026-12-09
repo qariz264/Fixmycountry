@@ -32,6 +32,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [resetCodeSent, setResetCodeSent] = useState(false);
   const [resetCodeInput, setResetCodeInput] = useState('');
   const [resetToken, setResetToken] = useState('');
+  const [otpResent, setOtpResent] = useState(false);
   const [loading, setLoading] = useState(false);
   const [resendingCode, setResendingCode] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -79,13 +80,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         isGuest: false
       };
 
-      setSuccessMessage(data.message || (isSw ? 'Barua pepe imethibitishwa kikamilifu!' : 'Email address verified! Account successfully created.'));
       onLogin(authenticatedUser);
-
-      setTimeout(() => {
-        setLoading(false);
-        onClose();
-      }, 1200);
+      setLoading(false);
+      onClose();
     } catch (err: any) {
       setErrorMessage(err.message || (isSw ? 'Shida imetokea. Tafadhali jaribu tena.' : 'An error occurred during verification. Please try again.'));
       setLoading(false);
@@ -94,25 +91,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleResendCode = async () => {
     const targetEmail = pendingVerificationEmail || email;
-    if (!targetEmail) return;
+    if (!targetEmail || resendingCode) return;
     setResendingCode(true);
     setErrorMessage('');
-    setSuccessMessage('');
 
     try {
-      const res = await fetch('/api/auth/resend-verification', {
+      const endpoint = mode === 'forgot_password' ? '/api/auth/request-password-reset' : '/api/auth/resend-verification';
+      const payload = mode === 'forgot_password' ? { email: targetEmail } : { email: targetEmail, fullName, county };
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail, fullName, county })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (!res.ok || data.error) {
         throw new Error(data.error || (isSw ? 'Imeshindwa kutuma msimbo tena.' : 'Failed to resend code.'));
       }
       if (data.verificationToken) {
-        setVerificationToken(data.verificationToken);
+        if (mode === 'forgot_password') {
+          setResetToken(data.verificationToken);
+        } else {
+          setVerificationToken(data.verificationToken);
+        }
       }
-      setSuccessMessage(data.message || (isSw ? 'Msimbo mpya wa uhakiki umetumwa kwa barua pepe yako.' : `A new verification code has been dispatched to ${targetEmail}.`));
+      setOtpResent(true);
     } catch (err: any) {
       setErrorMessage(err.message || (isSw ? 'Hitilafu imetokea.' : 'Error resending verification code.'));
     } finally {
@@ -153,12 +155,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           isGuest: false
         };
 
-        setSuccessMessage(data.message || 'Administrator password configured and signed in!');
         onLogin(authenticatedAdmin);
-        setTimeout(() => {
-          setLoading(false);
-          onClose();
-        }, 700);
+        setLoading(false);
+        onClose();
         return;
       }
 
@@ -174,8 +173,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             throw new Error(data.error || (isSw ? 'Imeshindwa kutuma msimbo wa kuweka upya.' : 'Failed to send password reset code.'));
           }
           setResetToken(data.verificationToken || '');
+          setResetCodeInput('');
+          setOtpResent(false);
           setResetCodeSent(true);
-          setSuccessMessage(data.message || (isSw ? 'Msimbo wa kuweka upya umetumwa kwa barua pepe yako.' : `A 6-digit password reset code has been sent to ${email}.`));
           setLoading(false);
           return;
         }
@@ -197,16 +197,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           throw new Error(data.error || (isSw ? 'Imeshindwa kubadilisha nenosiri.' : 'Password reset failed.'));
         }
 
-        setSuccessMessage(data.message || (isSw ? 'Nenosiri limebadilishwa kikamilifu!' : 'Password reset successfully!'));
-        setTimeout(() => {
-          setLoading(false);
-          setMode('login');
-          setResetCodeSent(false);
-          setResetCodeInput('');
-          setResetToken('');
-          setPassword('');
-          setNewPassword('');
-        }, 1400);
+        setLoading(false);
+        setMode('login');
+        setResetCodeSent(false);
+        setResetCodeInput('');
+        setResetToken('');
+        setOtpResent(false);
+        setPassword('');
+        setNewPassword('');
+        setSuccessMessage(data.message || (isSw ? 'Nenosiri limebadilishwa kikamilifu!' : 'Password reset successfully. Sign in below.'));
         return;
       }
 
@@ -234,6 +233,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             setVerificationToken(data.verificationToken);
           }
           setVerificationCodeInput('');
+          setOtpResent(false);
           setErrorMessage('');
           setSuccessMessage('');
           setMode('verify_email');
@@ -268,6 +268,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               setVerificationToken(data.verificationToken);
             }
             setVerificationCodeInput('');
+            setOtpResent(false);
             setErrorMessage('');
             setSuccessMessage('');
             setMode('verify_email');
@@ -292,13 +293,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           isGuest: false
         };
 
-        setSuccessMessage(data.message || (isSw ? 'Umefanikiwa kuingia!' : 'Successfully authenticated!'));
         onLogin(authenticatedUser);
-
-        setTimeout(() => {
-          setLoading(false);
-          onClose();
-        }, 700);
+        setLoading(false);
+        onClose();
         return;
       }
 
@@ -449,15 +446,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
-            {mode === 'forgot_password' && (
-              <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 rounded-xl text-amber-800 dark:text-amber-200 text-xs">
-                {!resetCodeSent
-                  ? (isSw
-                      ? 'Weka barua pepe yako iliyosajiliwa ili tukutumie msimbo wa tarakimu 6 wa kuweka upya nenosiri.'
-                      : 'Enter your registered email address to receive a 6-digit password reset verification code.')
-                  : (isSw
-                      ? 'Weka msimbo wa tarakimu 6 uliotumwa kwa barua pepe yako pamoja na nenosiri jipya.'
-                      : 'Enter the 6-digit code sent to your email along with your new password (8+ characters).')}
+            {mode === 'forgot_password' && !resetCodeSent && (
+              <p className="text-xs text-slate-600">
+                {isSw
+                  ? 'Weka barua pepe yako kupokea msimbo wa kuweka upya nenosiri.'
+                  : 'Enter your registered email address to receive a 6-digit reset code.'}
+              </p>
+            )}
+
+            {mode === 'forgot_password' && resetCodeSent && (
+              <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-medium flex items-center space-x-2">
+                <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                <span>
+                  {otpResent
+                    ? (isSw ? `Msimbo mpya umetumwa kwa ${email}` : `New reset code sent to ${email}`)
+                    : (isSw ? `Msimbo umetumwa kwa ${email}` : `Reset code sent to ${email}`)}
+                </span>
               </div>
             )}
 
@@ -467,7 +471,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
-            {successMessage && (
+            {successMessage && mode !== 'verify_email' && !(mode === 'forgot_password' && resetCodeSent) && (
               <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-900 text-teal-700 dark:text-teal-300 text-xs font-semibold flex items-center space-x-2">
                 <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
                 <span>{successMessage}</span>
@@ -476,23 +480,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             {mode === 'verify_email' ? (
               <div className="space-y-4">
-                <div className="text-center space-y-1.5 pt-1">
-                  <div className="w-11 h-11 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto">
-                    <Mail className="w-5 h-5" />
-                  </div>
-                  <p className="text-xs text-slate-600">
-                    {isSw
-                      ? 'Ingiza msimbo wa tarakimu 6 uliotumwa kwa:'
-                      : 'Enter the 6-digit code sent to:'}
-                  </p>
-                  <p className="text-sm font-bold text-slate-900 break-all">
-                    {pendingVerificationEmail || email}
-                  </p>
+                <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-medium flex items-center space-x-2">
+                  <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                  <span className="break-all">
+                    {otpResent
+                      ? (isSw ? `Msimbo mpya umetumwa kwa ${pendingVerificationEmail || email}` : `New verification code sent to ${pendingVerificationEmail || email}`)
+                      : (isSw ? `Msimbo umetumwa kwa ${pendingVerificationEmail || email}` : `Verification code sent to ${pendingVerificationEmail || email}`)}
+                  </span>
                 </div>
 
                 <div>
-                  <label htmlFor="otp-code-input" className="sr-only">
-                    {isSw ? 'Msimbo wa tarakimu 6' : '6-digit verification code'}
+                  <label htmlFor="otp-code-input" className="block text-[11px] font-semibold text-slate-500 mb-1.5">
+                    {isSw ? 'Ingiza msimbo wa tarakimu 6' : 'Enter 6-digit code'}
                   </label>
                   <input
                     id="otp-code-input"
@@ -503,19 +502,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     maxLength={6}
                     value={verificationCodeInput}
                     onChange={(e) => {
-                      const val = e.target.value.replace(/\D/g, '');
+                      const val = e.target.value.replace(/\D/g, '').slice(0, 6);
                       setVerificationCodeInput(val);
                       if (val.length === 6) {
                         executeCodeVerification(val);
                       }
                     }}
                     placeholder="• • • • • •"
-                    className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-2xl font-mono font-extrabold tracking-[0.45em] bg-slate-50 text-slate-900 focus:bg-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none text-center transition-all"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 text-2xl font-mono font-bold tracking-[0.45em] bg-slate-50 text-slate-900 focus:bg-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none text-center transition-all"
                     required
                   />
                 </div>
 
-                <div className="flex items-center justify-between text-xs pt-0.5">
+                <div className="flex items-center justify-between text-xs">
                   <button
                     type="button"
                     onClick={handleResendCode}
@@ -531,6 +530,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     onClick={() => {
                       setMode('signup');
                       setVerificationCodeInput('');
+                      setOtpResent(false);
                       setErrorMessage('');
                       setSuccessMessage('');
                     }}
@@ -578,22 +578,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </>
                 )}
 
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    {isSw ? 'Barua Pepe Iliyosajiliwa' : 'Registered Email Address'}
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="citizen@example.co.ke"
-                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
-                      required
-                    />
+                {!(mode === 'forgot_password' && resetCodeSent) && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      {isSw ? 'Barua Pepe Iliyosajiliwa' : 'Registered Email Address'}
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="citizen@example.co.ke"
+                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
+                        required
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {mode !== 'forgot_password' && mode !== 'admin_setup' ? (
                   <div>
@@ -652,21 +654,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 ) : resetCodeSent ? (
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                        {isSw ? 'Msimbo wa Uhakiki (Tarakimu 6)' : '6-Digit Reset Verification Code'}
-                      </label>
-                      <div className="relative">
-                        <KeyRound className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
-                        <input
-                          type="text"
-                          maxLength={6}
-                          value={resetCodeInput}
-                          onChange={(e) => setResetCodeInput(e.target.value.replace(/\D/g, ''))}
-                          placeholder="123456"
-                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold tracking-widest bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
-                          required
-                        />
+                      <div className="flex items-center justify-between mb-1">
+                        <label htmlFor="reset-otp-input" className="block text-[11px] font-semibold text-slate-500">
+                          {isSw ? 'Msimbo wa tarakimu 6' : '6-digit code'}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleResendCode}
+                          disabled={resendingCode}
+                          className="text-[11px] font-semibold text-teal-700 hover:underline disabled:opacity-50"
+                        >
+                          {resendingCode ? (isSw ? 'Inatuma...' : 'Sending...') : (isSw ? 'Tuma tena' : 'Resend code')}
+                        </button>
                       </div>
+                      <input
+                        id="reset-otp-input"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        autoFocus
+                        maxLength={6}
+                        value={resetCodeInput}
+                        onChange={(e) => setResetCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="• • • • • •"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-base font-mono font-bold tracking-[0.35em] bg-slate-50 text-slate-900 focus:bg-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none text-center"
+                        required
+                      />
                     </div>
 
                     <div>
@@ -680,7 +693,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
                           placeholder="Enter new password..."
-                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
+                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs bg-slate-50 text-slate-800 focus:bg-white focus:ring-2 focus:ring-teal-500 outline-none"
                           required
                           minLength={8}
                         />
