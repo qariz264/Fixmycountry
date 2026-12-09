@@ -126,9 +126,34 @@ async function sendVerificationEmail(
   };
 }
 
-// Stateless HMAC helper so OTP verification works reliably across Vercel serverless invocations
+// Stateless HMAC helper so OTP verification works reliably across serverless invocations
+const RUNTIME_OTP_SECRET = crypto.randomBytes(32).toString('hex');
+
 function getOtpSecret(): string {
-  return process.env.OTP_SECRET || process.env.RESEND_API_KEY || process.env.GEMINI_API_KEY || 'fixmycountry-otp-fallback';
+  return process.env.OTP_SECRET || process.env.RESEND_API_KEY || process.env.GEMINI_API_KEY || RUNTIME_OTP_SECRET;
+}
+
+function hashPassword(plain: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPasswordHash(plain: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, hexHash] = parts;
+  if (!salt || !hexHash) return false;
+  const expectedBuf = Buffer.from(hexHash, 'hex');
+  const actualBuf = crypto.scryptSync(plain, salt, 64);
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 }
 
 function createVerificationToken(payload: {
@@ -178,6 +203,18 @@ function verifyVerificationToken(
 }
 
 export const apiApp = express();
+apiApp.disable('x-powered-by');
+apiApp.set('trust proxy', 1);
+
+// Global security headers (iframe-safe for preview embedding)
+apiApp.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  next();
+});
 
 // Normalize Vercel rewritten URLs and avoid hanging if Vercel runtime pre-parsed req.body
 apiApp.use((req, res, next) => {
@@ -222,7 +259,7 @@ interface StoredUser {
   reputationScore: number;
   verifiedCitizen: boolean;
   joinedDate: string;
-  password?: string;
+  passwordHash?: string;
   isSuspended?: boolean;
   suspensionReason?: string;
   emailVerified?: boolean;
@@ -239,8 +276,7 @@ let usersStore: StoredUser[] = [
     reputationScore: 500,
     verifiedCitizen: true,
     emailVerified: true,
-    joinedDate: new Date().toISOString().split('T')[0],
-    password: 'password123'
+    joinedDate: new Date().toISOString().split('T')[0]
   }
 ];
 
@@ -275,42 +311,47 @@ apiApp.get('/api/health', (req, res) => {
 
 // Authentication Routes - Signup with Email Verification Code
 apiApp.post('/api/auth/signup', async (req, res) => {
-  const { fullName, email, password, county } = req.body;
-  if (!email || !password || !fullName) {
+  const { fullName, email, password, county } = req.body || {};
+  if (typeof email !== 'string' || typeof password !== 'string' || typeof fullName !== 'string' || !email.trim() || !fullName.trim()) {
     return res.status(400).json({ error: 'Please provide full name, email, and password.' });
+  }
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
   }
 
   const cleanEmail = email.trim().toLowerCase();
+  const cleanName = fullName.trim().slice(0, 120);
   const existing = usersStore.find((u) => u.email.toLowerCase() === cleanEmail);
 
   const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
   const username = cleanEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  const hashed = hashPassword(password);
 
   let targetUser: StoredUser;
 
   if (existing) {
-    if (existing.emailVerified && cleanEmail !== 'stephenkariuki955@gmail.com') {
+    if (existing.emailVerified) {
       return res.status(400).json({ error: 'An account with this email address already exists. Please log in.' });
     }
-    existing.name = fullName;
-    existing.password = password;
-    existing.county = county || existing.county || 'Nairobi';
+    existing.name = cleanName;
+    existing.passwordHash = hashed;
+    existing.county = typeof county === 'string' && county.trim() ? county.trim().slice(0, 80) : (existing.county || 'Nairobi');
     existing.verificationCode = verificationCode;
     existing.emailVerified = false;
     targetUser = existing;
   } else {
     targetUser = {
       id: `user-${Date.now()}`,
-      name: fullName,
+      name: cleanName,
       username,
       email: cleanEmail,
-      county: county || 'Nairobi',
-      reputationScore: cleanEmail === 'stephenkariuki955@gmail.com' ? 500 : 50,
+      county: typeof county === 'string' && county.trim() ? county.trim().slice(0, 80) : 'Nairobi',
+      reputationScore: 50,
       verifiedCitizen: false,
       emailVerified: false,
       verificationCode,
       joinedDate: new Date().toISOString().split('T')[0],
-      password
+      passwordHash: hashed
     };
     usersStore.push(targetUser);
   }
@@ -346,8 +387,8 @@ apiApp.post('/api/auth/signup', async (req, res) => {
 
 // Email Verification Endpoint
 apiApp.post('/api/auth/verify-email', (req, res) => {
-  const { email, code, verificationToken } = req.body;
-  if (!email || !code) {
+  const { email, code, verificationToken } = req.body || {};
+  if (typeof email !== 'string' || !code) {
     return res.status(400).json({ error: 'Please enter both your email and the 6-digit verification code.' });
   }
 
@@ -355,7 +396,7 @@ apiApp.post('/api/auth/verify-email', (req, res) => {
   const cleanCode = code.toString().trim();
   const user = usersStore.find((u) => u.email.toLowerCase() === cleanEmail);
 
-  if (verificationToken) {
+  if (typeof verificationToken === 'string' && verificationToken) {
     const tokenCheck = verifyVerificationToken(verificationToken, cleanEmail, cleanCode);
     if (tokenCheck.valid) {
       const verifiedUser: StoredUser = user || {
@@ -374,7 +415,7 @@ apiApp.post('/api/auth/verify-email', (req, res) => {
       verifiedUser.verificationCode = undefined;
       if (!user) usersStore.push(verifiedUser);
 
-      const { password: _, verificationCode: __, ...userWithoutPassword } = verifiedUser;
+      const { passwordHash: _, verificationCode: __, ...userWithoutPassword } = verifiedUser;
       return res.json({
         success: true,
         user: userWithoutPassword,
@@ -391,7 +432,7 @@ apiApp.post('/api/auth/verify-email', (req, res) => {
   }
 
   if (user.emailVerified) {
-    const { password: _, verificationCode: __, ...userWithoutPassword } = user;
+    const { passwordHash: _, verificationCode: __, ...userWithoutPassword } = user;
     return res.json({ success: true, user: userWithoutPassword, message: 'Your email address is already verified!' });
   }
 
@@ -403,7 +444,7 @@ apiApp.post('/api/auth/verify-email', (req, res) => {
   user.verifiedCitizen = true;
   user.verificationCode = undefined;
 
-  const { password: _, verificationCode: __, ...userWithoutPassword } = user;
+  const { passwordHash: _, verificationCode: __, ...userWithoutPassword } = user;
   res.json({
     success: true,
     user: userWithoutPassword,
@@ -468,29 +509,13 @@ apiApp.post('/api/auth/resend-verification', async (req, res) => {
 });
 
 apiApp.post('/api/auth/login', async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) {
+  const { email, password } = req.body || {};
+  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
     return res.status(400).json({ error: 'Please enter both email and password.' });
   }
 
   const cleanEmail = email.trim().toLowerCase();
-  let user = usersStore.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (!user && cleanEmail === 'stephenkariuki955@gmail.com') {
-    user = {
-      id: 'user-admin-stephen',
-      name: 'Stephen Kariuki (Admin)',
-      username: 'stephenkariuki',
-      email: 'stephenkariuki955@gmail.com',
-      county: 'Nairobi',
-      reputationScore: 500,
-      verifiedCitizen: true,
-      emailVerified: true,
-      joinedDate: new Date().toISOString().split('T')[0],
-      password
-    };
-    usersStore.push(user);
-  }
+  const user = usersStore.find((u) => u.email.toLowerCase() === cleanEmail);
 
   if (!user) {
     return res.status(401).json({ error: 'No registered account found with this email. Please create an account.' });
@@ -502,55 +527,155 @@ apiApp.post('/api/auth/login', async (req, res) => {
     });
   }
 
-  if (user.emailVerified === false && cleanEmail !== 'stephenkariuki955@gmail.com') {
-    if (!user.verificationCode) {
-      user.verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+  if (cleanEmail === 'stephenkariuki955@gmail.com') {
+    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+    if (envPasscode) {
+      if (!timingSafeStringEqual(password, envPasscode)) {
+        return res.status(401).json({ error: 'Incorrect administrator passcode.' });
+      }
+    } else if (!user.passwordHash) {
+      return res.status(403).json({
+        requiresAdminSetup: true,
+        email: cleanEmail,
+        error: 'First-time administrator password setup required. Set your administrator password to claim access.'
+      });
+    } else if (!verifyPasswordHash(password, user.passwordHash)) {
+      return res.status(401).json({ error: 'Incorrect password. Please try again.' });
     }
-    const dispatchResult = await sendVerificationEmail(user.email, user.verificationCode, user.name);
-    const verificationToken = createVerificationToken({
-      email: user.email,
-      name: user.name,
-      username: user.username,
-      county: user.county,
-      code: user.verificationCode
-    });
-    return res.status(403).json({
-      error: dispatchResult.resendSent
-        ? `Your email address is not verified yet. A verification code has been sent to ${user.email}. Please check your inbox.`
-        : `Your email address is not verified yet (${dispatchResult.error || 'verification required'}).`,
-      requiresVerification: true,
-      email: user.email,
-      verificationToken
-    });
+  } else {
+    if (user.emailVerified === false) {
+      if (!user.verificationCode) {
+        user.verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+      }
+      const dispatchResult = await sendVerificationEmail(user.email, user.verificationCode, user.name);
+      const verificationToken = createVerificationToken({
+        email: user.email,
+        name: user.name,
+        username: user.username,
+        county: user.county,
+        code: user.verificationCode
+      });
+      return res.status(403).json({
+        error: dispatchResult.resendSent
+          ? `Your email address is not verified yet. A verification code has been sent to ${user.email}. Please check your inbox.`
+          : `Your email address is not verified yet (${dispatchResult.error || 'verification required'}).`,
+        requiresVerification: true,
+        email: user.email,
+        verificationToken
+      });
+    }
+
+    if (!user.passwordHash || !verifyPasswordHash(password, user.passwordHash)) {
+      return res.status(401).json({ error: 'Incorrect password. Please try again.' });
+    }
   }
 
-  if (user.password && user.password !== password && cleanEmail !== 'stephenkariuki955@gmail.com') {
-    return res.status(401).json({ error: 'Incorrect password. Please try again.' });
-  }
-
-  const { password: _, ...userWithoutPassword } = user;
+  const { passwordHash: _, verificationCode: __, ...userWithoutPassword } = user;
   res.json({ success: true, user: userWithoutPassword, message: 'Signed in successfully!' });
 });
 
-apiApp.post('/api/auth/reset-password', (req, res) => {
-  const { email, newPassword } = req.body;
-  if (!email || !email.trim()) {
+// One-time first-run administrator password claim (locked permanently once claimed or when ADMIN_PASSCODE env var is set)
+apiApp.post('/api/auth/admin-claim', (req, res) => {
+  const { email, password } = req.body || {};
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Please provide administrator email and password.' });
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  if (cleanEmail !== 'stephenkariuki955@gmail.com') {
+    return res.status(403).json({ error: 'Only the configured administrator account can be claimed.' });
+  }
+  if (process.env.ADMIN_PASSCODE?.trim()) {
+    return res.status(403).json({ error: 'Administrator password is managed via server environment configuration.' });
+  }
+  const adminUser = usersStore.find((u) => u.email.toLowerCase() === cleanEmail);
+  if (!adminUser) {
+    return res.status(404).json({ error: 'Administrator record not found.' });
+  }
+  if (adminUser.passwordHash) {
+    return res.status(409).json({ error: 'Administrator password has already been claimed. Please sign in.' });
+  }
+  if (password.trim().length < 8) {
+    return res.status(400).json({ error: 'Administrator password must be at least 8 characters long.' });
+  }
+
+  adminUser.passwordHash = hashPassword(password);
+  const { passwordHash: _, verificationCode: __, ...userWithoutPassword } = adminUser;
+  return res.json({
+    success: true,
+    user: userWithoutPassword,
+    message: 'Administrator password configured and signed in!'
+  });
+});
+
+// Step 1 of Password Reset: send verification code to registered email
+apiApp.post('/api/auth/request-password-reset', async (req, res) => {
+  const { email } = req.body || {};
+  if (typeof email !== 'string' || !email.trim()) {
     return res.status(400).json({ error: 'Please enter your registered email address.' });
   }
 
-  const user = usersStore.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+  const cleanEmail = email.trim().toLowerCase();
+  const user = usersStore.find((u) => u.email.toLowerCase() === cleanEmail);
   if (!user) {
     return res.status(404).json({ error: 'No account found registered with this email address.' });
   }
 
-  if (!newPassword || newPassword.trim().length < 4) {
-    return res.status(400).json({ error: 'Please enter a valid new password (minimum 4 characters).' });
+  const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+  const dispatchResult = await sendVerificationEmail(user.email, resetCode, user.name);
+  if (!dispatchResult.resendSent) {
+    return res.status(400).json({
+      error: `Could not dispatch password reset code to ${user.email}: ${dispatchResult.error || 'email service unavailable'}.`
+    });
   }
 
-  user.password = newPassword;
+  const verificationToken = createVerificationToken({
+    email: user.email,
+    name: user.name,
+    username: user.username,
+    county: user.county,
+    code: resetCode
+  });
+
   return res.json({
     success: true,
-    message: 'Your password has been successfully reset! You can now sign in with your new password.'
+    verificationToken,
+    message: `A 6-digit password reset code has been sent to ${user.email}.`
+  });
+});
+
+// Step 2 of Password Reset: verify OTP before updating password hash
+apiApp.post('/api/auth/reset-password', (req, res) => {
+  const { email, code, verificationToken, newPassword } = req.body || {};
+  if (typeof email !== 'string' || !email.trim()) {
+    return res.status(400).json({ error: 'Please enter your registered email address.' });
+  }
+  if (typeof code !== 'string' || typeof verificationToken !== 'string' || !code.trim() || !verificationToken.trim()) {
+    return res.status(400).json({ error: 'Please request and enter the 6-digit email verification code first.' });
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  const user = usersStore.find((u) => u.email.toLowerCase() === cleanEmail);
+  if (!user) {
+    return res.status(404).json({ error: 'No account found registered with this email address.' });
+  }
+
+  const tokenCheck = verifyVerificationToken(verificationToken.trim(), cleanEmail, code.trim());
+  if (!tokenCheck.valid) {
+    return res.status(403).json({
+      error: tokenCheck.expired
+        ? 'Verification code has expired. Please request a new code.'
+        : 'Invalid verification code. Password was not changed.'
+    });
+  }
+
+  if (typeof newPassword !== 'string' || newPassword.trim().length < 8) {
+    return res.status(400).json({ error: 'Please enter a valid new password (minimum 8 characters).' });
+  }
+
+  user.passwordHash = hashPassword(newPassword);
+  return res.json({
+    success: true,
+    message: 'Your password has been successfully verified and reset! You can now sign in.'
   });
 });
 
@@ -798,8 +923,16 @@ apiApp.post('/api/reports/confidential-track', (req, res) => {
 apiApp.post('/api/reports', async (req, res) => {
   try {
     const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ error: 'Invalid report payload.' });
+    }
+    const cleanTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : '';
+    const cleanDescription = typeof body.description === 'string' ? body.description.trim().slice(0, 5000) : '';
+    const category = typeof body.category === 'string' && body.category.trim() ? body.category.trim().slice(0, 100) : 'Other';
+
     const count = reportsStore.length + confidentialStore.length + 1;
-    const countyCode = body.location?.county ? body.location.county.substring(0, 3).toUpperCase() : 'KEN';
+    const countyStr = typeof body.location?.county === 'string' ? body.location.county : '';
+    const countyCode = countyStr ? countyStr.substring(0, 3).toUpperCase() : 'KEN';
     const refNum = `FMC-${new Date().getFullYear()}-${countyCode}-${String(count).padStart(4, '0')}`;
     const trackingCode = `CONF-${Math.floor(100000 + Math.random() * 900000)}`;
 
@@ -818,7 +951,6 @@ apiApp.post('/api/reports', async (req, res) => {
       'Land Grabbing'
     ];
 
-    const category = body.category || 'Other';
     const isSensitiveConfidential = sensitiveNonPublicCategories.includes(category) || body.sensitivityLevel === 'Confidential_NonPublic';
     const isCorruptionWhistleblower = corruptionCategories.includes(category) || body.sensitivityLevel === 'Corruption_PublicWhistleblower';
 
@@ -870,15 +1002,17 @@ apiApp.post('/api/reports', async (req, res) => {
     const newReport: IssueReport = {
       id: `rep-${Date.now()}`,
       referenceNumber: refNum,
-      title: body.title || `${category} reported in ${body.location?.town || 'Kenya'}`,
-      description: body.description || '',
+      title: cleanTitle || `${category} reported in ${body.location?.town || 'Kenya'}`,
+      description: cleanDescription,
       category,
       urgency: body.urgency || (isSensitiveConfidential ? 'Critical' : 'High'),
       status: isSensitiveConfidential ? 'Sent to Authority' : 'Reported',
       photos:
-        body.photos || [
-          "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 450'%3E%3Crect width='800' height='450' fill='%230f766e'/%3E%3Ctext x='400' y='230' text-anchor='middle' fill='%23ffffff' font-family='system-ui,sans-serif' font-size='24' font-weight='700'%3EFixMyCountry Civic Registry%3C/text%3E%3C/svg%3E"
-        ],
+        Array.isArray(body.photos) && body.photos.length > 0
+          ? body.photos.filter((p: unknown): p is string => typeof p === 'string').slice(0, 6)
+          : [
+              "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 450'%3E%3Crect width='800' height='450' fill='%230f766e'/%3E%3Ctext x='400' y='230' text-anchor='middle' fill='%23ffffff' font-family='system-ui,sans-serif' font-size='24' font-weight='700'%3EFixMyCountry Civic Registry%3C/text%3E%3C/svg%3E"
+            ],
       videoUrl: body.videoUrl,
       location: body.location || {
         latitude: 0,
@@ -974,20 +1108,23 @@ apiApp.post('/api/reports/:id/affected', (req, res) => {
 
 apiApp.post('/api/reports/:id/comments', (req, res) => {
   const { id } = req.params;
-  const { content, authorName = 'Concerned Citizen', authorUsername = 'citizen', photos } = req.body;
+  const { content, authorName = 'Concerned Citizen', authorUsername = 'citizen', photos } = req.body || {};
+  if (typeof content !== 'string' || !content.trim()) {
+    return res.status(400).json({ error: 'Comment content is required.' });
+  }
 
   const report = reportsStore.find((r) => r.id === id);
   if (!report) return res.status(404).json({ error: 'Report not found' });
 
   const newComment = {
     id: `c-${Date.now()}`,
-    authorName,
-    authorUsername,
-    content,
+    authorName: typeof authorName === 'string' && authorName.trim() ? authorName.trim().slice(0, 80) : 'Concerned Citizen',
+    authorUsername: typeof authorUsername === 'string' && authorUsername.trim() ? authorUsername.trim().slice(0, 50) : 'citizen',
+    content: content.trim().slice(0, 2000),
     timestamp: new Date().toISOString(),
     likes: 0,
     likedBy: [],
-    photos
+    photos: Array.isArray(photos) ? photos.filter((p): p is string => typeof p === 'string').slice(0, 4) : undefined
   };
 
   report.comments.push(newComment);
@@ -996,18 +1133,24 @@ apiApp.post('/api/reports/:id/comments', (req, res) => {
 
 apiApp.post('/api/reports/:id/resolve', (req, res) => {
   const { id } = req.params;
-  const { resolverNote, resolutionPhotoUrl } = req.body;
+  const { resolverNote, resolutionPhotoUrl } = req.body || {};
 
   const report = reportsStore.find((r) => r.id === id);
   if (!report) return res.status(404).json({ error: 'Report not found' });
+
+  const cleanNote = typeof resolverNote === 'string' && resolverNote.trim()
+    ? resolverNote.trim().slice(0, 1000)
+    : 'Issue confirmed resolved by citizens.';
 
   report.status = 'Resolved';
   report.updatedAt = new Date().toISOString();
   report.resolutionDetails = {
     resolvedAt: new Date().toISOString(),
-    resolverNote: resolverNote || 'Issue confirmed resolved by citizens.',
+    resolverNote: cleanNote,
     resolutionPhotoUrl:
-      resolutionPhotoUrl || 'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1000&q=80',
+      typeof resolutionPhotoUrl === 'string' && resolutionPhotoUrl.trim()
+        ? resolutionPhotoUrl
+        : 'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1000&q=80',
     communityDisputed: false
   };
 
@@ -1016,28 +1159,46 @@ apiApp.post('/api/reports/:id/resolve', (req, res) => {
     status: 'Resolved',
     timestamp: new Date().toISOString(),
     actor: 'Original Reporter',
-    note: resolverNote || 'Reporter verified that the infrastructure issue has been fixed.'
+    note: typeof resolverNote === 'string' && resolverNote.trim() ? cleanNote : 'Reporter verified that the infrastructure issue has been fixed.'
   });
 
   res.json(report);
 });
 
-apiApp.post('/api/reports/:id/status', (req, res) => {
+const ALLOWED_REPORT_STATUSES = [
+  'Reported',
+  'Verified',
+  'Sent to Authority',
+  'In Progress',
+  'Acknowledged',
+  'Resolved',
+  'Closed'
+] as const;
+
+apiApp.post('/api/reports/:id/status', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const authCheck = await requireVerifiedAdmin(req, res);
+  if (!authCheck.valid) return;
+
   const { id } = req.params;
-  const { newStatus, note, resolutionPhotoUrl } = req.body;
+  const { newStatus, note, resolutionPhotoUrl } = req.body || {};
+  if (typeof newStatus !== 'string' || !ALLOWED_REPORT_STATUSES.includes(newStatus as any)) {
+    return res.status(400).json({ error: 'Invalid status value.' });
+  }
 
   const report = reportsStore.find((r) => r.id === id) || confidentialStore.find((r) => r.id === id);
   if (!report) return res.status(404).json({ error: 'Report not found' });
 
-  report.status = newStatus;
+  const cleanNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 1000) : undefined;
+  report.status = newStatus as IssueReport['status'];
   report.updatedAt = new Date().toISOString();
 
   if (newStatus === 'Resolved') {
     report.resolutionDetails = {
       resolvedAt: new Date().toISOString(),
-      resolverNote: note || 'Case resolved and verified with evidence.',
+      resolverNote: cleanNote || 'Case resolved and verified with evidence.',
       resolutionPhotoUrl:
-        resolutionPhotoUrl ||
+        (typeof resolutionPhotoUrl === 'string' && resolutionPhotoUrl.trim() ? resolutionPhotoUrl : undefined) ||
         (report.photos && report.photos[0]) ||
         'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1000&q=80',
       communityDisputed: false
@@ -1046,23 +1207,31 @@ apiApp.post('/api/reports/:id/status', (req, res) => {
 
   report.timeline.push({
     id: `t-${Date.now()}`,
-    status: newStatus,
+    status: newStatus as IssueReport['status'],
     timestamp: new Date().toISOString(),
     actor: 'Administrator / Authority Official',
-    note: note || `Status changed to ${newStatus}.`
+    note: cleanNote || `Status changed to ${newStatus}.`
   });
 
   res.json(report);
 });
 
-apiApp.get('/api/admin/users', (req, res) => {
-  const safeUsers = usersStore.map(({ password, ...u }) => u);
+apiApp.get('/api/admin/users', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const authCheck = await requireVerifiedAdmin(req, res);
+  if (!authCheck.valid) return;
+
+  const safeUsers = usersStore.map(({ passwordHash: _, verificationCode: __, ...u }) => u);
   res.json(safeUsers);
 });
 
-apiApp.post('/api/admin/users/:id/toggle-suspension', (req, res) => {
+apiApp.post('/api/admin/users/:id/toggle-suspension', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const authCheck = await requireVerifiedAdmin(req, res);
+  if (!authCheck.valid) return;
+
   const { id } = req.params;
-  const { isSuspended, suspensionReason } = req.body;
+  const { isSuspended, suspensionReason } = req.body || {};
 
   const user = usersStore.find((u) => u.id === id || u.email.toLowerCase() === id.toLowerCase());
   if (!user) {
@@ -1075,12 +1244,15 @@ apiApp.post('/api/admin/users/:id/toggle-suspension', (req, res) => {
 
   user.isSuspended = typeof isSuspended === 'boolean' ? isSuspended : !user.isSuspended;
   if (user.isSuspended) {
-    user.suspensionReason = suspensionReason || 'Violation of community reporting guidelines and platform rules.';
+    user.suspensionReason =
+      typeof suspensionReason === 'string' && suspensionReason.trim()
+        ? suspensionReason.trim().slice(0, 500)
+        : 'Violation of community reporting guidelines and platform rules.';
   } else {
     user.suspensionReason = undefined;
   }
 
-  const { password: _, ...userWithoutPassword } = user;
+  const { passwordHash: _, verificationCode: __, ...userWithoutPassword } = user;
   res.json({
     success: true,
     user: userWithoutPassword,
@@ -1088,19 +1260,18 @@ apiApp.post('/api/admin/users/:id/toggle-suspension', (req, res) => {
   });
 });
 
-apiApp.delete('/api/reports/:id', (req, res) => {
+apiApp.delete('/api/reports/:id', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const authCheck = await requireVerifiedAdmin(req, res);
+  if (!authCheck.valid) return;
+
   const { id } = req.params;
-  const initialLength = reportsStore.length;
-  reportsStore = reportsStore.filter((r) => r.id !== id);
-  confidentialStore = confidentialStore.filter((r) => r.id !== id);
+  const initialPublicLength = reportsStore.length;
+  const initialConfLength = confidentialStore.length;
+  reportsStore = reportsStore.filter((r) => r.id !== id && r.referenceNumber !== id);
+  confidentialStore = confidentialStore.filter((r) => r.id !== id && r.referenceNumber !== id);
 
-  if (reportsStore.length < initialLength || confidentialStore.length > 0) {
-    return res.json({ success: true, message: 'Report deleted successfully' });
-  }
-
-  const index = reportsStore.findIndex((r) => r.id === id || r.referenceNumber === id);
-  if (index !== -1) {
-    reportsStore.splice(index, 1);
+  if (reportsStore.length < initialPublicLength || confidentialStore.length < initialConfLength) {
     return res.json({ success: true, message: 'Report deleted successfully' });
   }
 
@@ -1271,6 +1442,121 @@ async function verifyFirebaseAdminIdToken(
     return { valid: false, error: err?.message || 'Failed to verify administrator token.' };
   }
 }
+
+async function requireVerifiedAdmin(
+  req: express.Request,
+  res: express.Response
+): Promise<{ valid: boolean; email?: string }> {
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    res.status(401).json({ error: 'Administrator authentication token is required.' });
+    return { valid: false };
+  }
+  const authCheck = await verifyFirebaseAdminIdToken(match[1].trim());
+  if (!authCheck.valid) {
+    res.status(403).json({ error: authCheck.error || 'Restricted: Verified administrator privileges required.' });
+    return { valid: false };
+  }
+  return authCheck;
+}
+
+// Canonical www. SEO Site Origin + Dynamic Sitemap / Robots Routes
+const DEFAULT_CANONICAL_SITE_URL = 'https://www.fixmycountry.co.ke';
+
+function getCanonicalSiteOrigin(req: express.Request): string {
+  const envUrl = process.env.SITE_URL?.trim();
+  if (envUrl) {
+    try {
+      const parsed = new URL(envUrl.startsWith('http') ? envUrl : `https://${envUrl}`);
+      const host = parsed.hostname.toLowerCase();
+      const canonicalHost =
+        host === 'localhost' || host === '127.0.0.1' || host.startsWith('www.')
+          ? host
+          : `www.${host}`;
+      return `https://${canonicalHost}${parsed.port ? `:${parsed.port}` : ''}`;
+    } catch {
+      // Fall through to host inspection
+    }
+  }
+
+  const rawHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hostname = rawHostHeader.split(':')[0];
+
+  if (
+    hostname &&
+    hostname !== 'localhost' &&
+    hostname !== '127.0.0.1' &&
+    !hostname.endsWith('.run.app') &&
+    !hostname.endsWith('.vercel.app') &&
+    /^[a-z0-9.-]+\.[a-z]{2,}$/.test(hostname)
+  ) {
+    const canonicalHost = hostname.startsWith('www.') ? hostname : `www.${hostname}`;
+    return `https://${canonicalHost}`;
+  }
+
+  return DEFAULT_CANONICAL_SITE_URL;
+}
+
+const SITEMAP_ROUTES = [
+  { path: '/', changefreq: 'daily', priority: '1.0' },
+  { path: '/feed', changefreq: 'hourly', priority: '0.9' },
+  { path: '/map', changefreq: 'daily', priority: '0.9' },
+  { path: '/analytics', changefreq: 'daily', priority: '0.8' },
+  { path: '/directory', changefreq: 'weekly', priority: '0.8' },
+  { path: '/how-it-works', changefreq: 'monthly', priority: '0.8' },
+  { path: '/about', changefreq: 'monthly', priority: '0.7' },
+  { path: '/anonymous', changefreq: 'monthly', priority: '0.7' },
+  { path: '/terms', changefreq: 'yearly', priority: '0.4' }
+] as const;
+
+apiApp.get(['/sitemap.xml', '/api/sitemap'], (req, res) => {
+  const origin = getCanonicalSiteOrigin(req);
+  const lastMod = new Date().toISOString().split('T')[0];
+
+  const urlNodes = SITEMAP_ROUTES.map(
+    (route) => `  <url>
+    <loc>${origin}${route.path}</loc>
+    <lastmod>${lastMod}</lastmod>
+    <changefreq>${route.changefreq}</changefreq>
+    <priority>${route.priority}</priority>
+  </url>`
+  ).join('\n');
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urlNodes}
+</urlset>
+`;
+
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader(
+    'Cache-Control',
+    'public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400'
+  );
+  res.status(200).send(xml);
+});
+
+apiApp.get(['/robots.txt', '/api/robots'], (req, res) => {
+  const origin = getCanonicalSiteOrigin(req);
+  const robotsTxt = `User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /api/
+
+Sitemap: ${origin}/sitemap.xml
+`;
+
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader(
+    'Cache-Control',
+    'public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400'
+  );
+  res.status(200).send(robotsTxt);
+});
 
 apiApp.get('/api/public-stats', (req, res) => {
   res.setHeader(

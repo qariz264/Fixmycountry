@@ -104,29 +104,57 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
 
       const popupContent = document.createElement('div');
       popupContent.className = 'p-2 space-y-2 max-w-[220px] font-sans';
-      popupContent.innerHTML = `
-        <div style="font-[700]; font-size:12px; color:#0f172a; margin-bottom:2px;">
-          ${report.referenceNumber}
-        </div>
-        <div style="font-[600]; font-size:13px; color:#0f766e; leading:1.2;">
-          ${report.title}
-        </div>
-        <div style="font-size:11px; color:#64748b;">
-          📍 ${report.location.town}, ${report.location.county}
-        </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
-          <span style="font-size:10px; font-weight:700; background:#f1f5f9; padding:2px 6px; border-radius:4px;">
-            ${report.category}
-          </span>
-          <button id="popup-btn-${report.id}" style="background:#0f766e; color:white; border:none; border-radius:6px; padding:4px 8px; font-size:10px; font-weight:bold; cursor:pointer;">
-            View Details
-          </button>
-        </div>
-      `;
 
-      popupContent.querySelector(`#popup-btn-${report.id}`)?.addEventListener('click', () => {
+      const refEl = document.createElement('div');
+      refEl.style.fontWeight = '700';
+      refEl.style.fontSize = '12px';
+      refEl.style.color = '#0f172a';
+      refEl.style.marginBottom = '2px';
+      refEl.textContent = report.referenceNumber || '';
+
+      const titleEl = document.createElement('div');
+      titleEl.style.fontWeight = '600';
+      titleEl.style.fontSize = '13px';
+      titleEl.style.color = '#0f766e';
+      titleEl.style.lineHeight = '1.2';
+      titleEl.textContent = report.title || '';
+
+      const locEl = document.createElement('div');
+      locEl.style.fontSize = '11px';
+      locEl.style.color = '#64748b';
+      locEl.textContent = `${report.location.town || ''}, ${report.location.county || ''}`;
+
+      const footerEl = document.createElement('div');
+      footerEl.style.display = 'flex';
+      footerEl.style.justifyContent = 'space-between';
+      footerEl.style.alignItems = 'center';
+      footerEl.style.marginTop = '6px';
+
+      const catEl = document.createElement('span');
+      catEl.style.fontSize = '10px';
+      catEl.style.fontWeight = '700';
+      catEl.style.background = '#f1f5f9';
+      catEl.style.padding = '2px 6px';
+      catEl.style.borderRadius = '4px';
+      catEl.textContent = report.category || '';
+
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.style.background = '#0f766e';
+      viewBtn.style.color = 'white';
+      viewBtn.style.border = 'none';
+      viewBtn.style.borderRadius = '6px';
+      viewBtn.style.padding = '4px 8px';
+      viewBtn.style.fontSize = '10px';
+      viewBtn.style.fontWeight = 'bold';
+      viewBtn.style.cursor = 'pointer';
+      viewBtn.textContent = language === 'sw' ? 'Tazama' : 'View Details';
+      viewBtn.addEventListener('click', () => {
         openReportDetail(report);
       });
+
+      footerEl.append(catEl, viewBtn);
+      popupContent.append(refEl, titleEl, locEl, footerEl);
 
       marker.bindPopup(popupContent);
       markersLayerRef.current?.addLayer(marker);

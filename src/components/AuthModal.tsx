@@ -20,7 +20,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onLogin,
   onLogout
 }) => {
-  const [mode, setMode] = useState<'login' | 'signup' | 'verify_email' | 'forgot_password'>('login');
+  const [mode, setMode] = useState<'login' | 'signup' | 'verify_email' | 'forgot_password' | 'admin_setup'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -29,6 +29,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [verificationCodeInput, setVerificationCodeInput] = useState('');
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState('');
   const [verificationToken, setVerificationToken] = useState('');
+  const [resetCodeSent, setResetCodeSent] = useState(false);
+  const [resetCodeInput, setResetCodeInput] = useState('');
+  const [resetToken, setResetToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [resendingCode, setResendingCode] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -124,11 +127,68 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setLoading(true);
 
     try {
+      if (mode === 'admin_setup') {
+        const res = await fetch('/api/auth/admin-claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password: newPassword })
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          throw new Error(data.error || 'Failed to configure administrator password.');
+        }
+
+        const authenticatedAdmin: UserProfile = {
+          id: data.user.id || `user-admin-${Date.now()}`,
+          name: data.user.name || 'Stephen Kariuki (Admin)',
+          username: data.user.username || 'stephenkariuki',
+          email: data.user.email || email,
+          county: data.user.county || 'Nairobi',
+          emailVerified: true,
+          reputationScore: data.user.reputationScore || 500,
+          reportsSubmitted: 0,
+          reportsResolved: 0,
+          commentsMade: 0,
+          bookmarkedReportIds: [],
+          isGuest: false
+        };
+
+        setSuccessMessage(data.message || 'Administrator password configured and signed in!');
+        onLogin(authenticatedAdmin);
+        setTimeout(() => {
+          setLoading(false);
+          onClose();
+        }, 700);
+        return;
+      }
+
       if (mode === 'forgot_password') {
+        if (!resetCodeSent) {
+          const res = await fetch('/api/auth/request-password-reset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email })
+          });
+          const data = await res.json();
+          if (!res.ok || data.error) {
+            throw new Error(data.error || (isSw ? 'Imeshindwa kutuma msimbo wa kuweka upya.' : 'Failed to send password reset code.'));
+          }
+          setResetToken(data.verificationToken || '');
+          setResetCodeSent(true);
+          setSuccessMessage(data.message || (isSw ? 'Msimbo wa kuweka upya umetumwa kwa barua pepe yako.' : `A 6-digit password reset code has been sent to ${email}.`));
+          setLoading(false);
+          return;
+        }
+
         const res = await fetch('/api/auth/reset-password', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, newPassword })
+          body: JSON.stringify({
+            email,
+            code: resetCodeInput,
+            verificationToken: resetToken,
+            newPassword
+          })
         });
 
         const data = await res.json();
@@ -141,9 +201,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setTimeout(() => {
           setLoading(false);
           setMode('login');
+          setResetCodeSent(false);
+          setResetCodeInput('');
+          setResetToken('');
           setPassword('');
           setNewPassword('');
-        }, 1500);
+        }, 1400);
         return;
       }
 
@@ -191,6 +254,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         const data = await res.json();
 
         if (!res.ok || data.error) {
+          if (data.requiresAdminSetup) {
+            setMode('admin_setup');
+            setNewPassword('');
+            setErrorMessage('');
+            setSuccessMessage(
+              data.error || 'First-time administrator setup required. Set a strong password (8+ characters) to claim your admin account.'
+            );
+            setLoading(false);
+            return;
+          }
           if (data.requiresVerification) {
             setPendingVerificationEmail(data.email || email);
             if (data.verificationToken) {
@@ -252,7 +325,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     ? (isSw ? 'Ingia Kwenye Jukwaa' : 'Citizen Sign In') 
                     : mode === 'signup'
                       ? (isSw ? 'Sajili Akaunti Mpya' : 'Register Citizen Account')
-                      : (isSw ? 'Badilisha Nenosiri' : 'Reset Account Password'))}
+                      : mode === 'admin_setup'
+                        ? 'Administrator First-Time Setup'
+                        : (isSw ? 'Badilisha Nenosiri' : 'Reset Account Password'))}
             </h2>
           </div>
           <button 
@@ -339,7 +414,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <form onSubmit={handleSubmit} className="p-6 space-y-4">
 
             {/* Mode Switcher Tabs */}
-            {mode !== 'forgot_password' && mode !== 'verify_email' && (
+            {mode !== 'forgot_password' && mode !== 'verify_email' && mode !== 'admin_setup' && (
               <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl mb-2">
                 <button
                   type="button"
@@ -366,11 +441,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
+            {mode === 'admin_setup' && (
+              <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-teal-900 text-xs">
+                Set a strong administrator password (at least 8 characters). This one-time setup locks automatically once configured.
+              </div>
+            )}
+
             {mode === 'forgot_password' && (
               <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 rounded-xl text-amber-800 dark:text-amber-200 text-xs">
-                {isSw 
-                  ? 'Weka barua pepe yako iliyosajiliwa pamoja na nenosiri jipya ili kuweka upya nenosiri la akaunti yako.'
-                  : 'Enter your registered email address and your new desired password to update your citizen account credentials.'}
+                {!resetCodeSent
+                  ? (isSw
+                      ? 'Weka barua pepe yako iliyosajiliwa ili tukutumie msimbo wa tarakimu 6 wa kuweka upya nenosiri.'
+                      : 'Enter your registered email address to receive a 6-digit password reset verification code.')
+                  : (isSw
+                      ? 'Weka msimbo wa tarakimu 6 uliotumwa kwa barua pepe yako pamoja na nenosiri jipya.'
+                      : 'Enter the 6-digit code sent to your email along with your new password (8+ characters).')}
               </div>
             )}
 
@@ -516,7 +601,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                 </div>
 
-                {mode !== 'forgot_password' ? (
+                {mode !== 'forgot_password' && mode !== 'admin_setup' ? (
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="block text-[11px] font-semibold text-slate-500">
@@ -525,7 +610,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       {mode === 'login' && (
                         <button
                           type="button"
-                          onClick={() => { setMode('forgot_password'); setErrorMessage(''); setSuccessMessage(''); }}
+                          onClick={() => {
+                            setMode('forgot_password');
+                            setResetCodeSent(false);
+                            setResetCodeInput('');
+                            setResetToken('');
+                            setErrorMessage('');
+                            setSuccessMessage('');
+                          }}
                           className="text-[11px] font-bold text-teal-700 dark:text-teal-400 hover:underline"
                         >
                           {isSw ? 'Umesahau nenosiri?' : 'Forgot password?'}
@@ -538,16 +630,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         type="password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••"
+                        placeholder={mode === 'signup' ? 'At least 8 characters' : '••••••••'}
+                        minLength={mode === 'signup' ? 8 : undefined}
                         className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
                         required
                       />
                     </div>
                   </div>
-                ) : (
+                ) : mode === 'admin_setup' ? (
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                      {isSw ? 'Nenosiri Jipya' : 'New Password'}
+                      Set Administrator Password (Min 8 Characters)
                     </label>
                     <div className="relative">
                       <Lock className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
@@ -555,14 +648,52 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         type="password"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Enter new password..."
+                        placeholder="Create strong admin password..."
                         className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
                         required
-                        minLength={4}
+                        minLength={8}
                       />
                     </div>
                   </div>
-                )}
+                ) : resetCodeSent ? (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                        {isSw ? 'Msimbo wa Uhakiki (Tarakimu 6)' : '6-Digit Reset Verification Code'}
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                        <input
+                          type="text"
+                          maxLength={6}
+                          value={resetCodeInput}
+                          onChange={(e) => setResetCodeInput(e.target.value.replace(/\D/g, ''))}
+                          placeholder="123456"
+                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold tracking-widest bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                        {isSw ? 'Nenosiri Jipya (Angalau Herufi 8)' : 'New Password (Min 8 Characters)'}
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                        <input
+                          type="password"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          placeholder="Enter new password..."
+                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none"
+                          required
+                          minLength={8}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </>
             )}
 
@@ -584,7 +715,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       ? (isSw ? 'Sajili Akaunti ya Raia' : 'Create Verified Citizen Account')
                       : mode === 'verify_email'
                         ? (isSw ? 'Hakiki Barua Pepe' : 'Verify Email & Complete Registration')
-                        : (isSw ? 'Weka Upya Nenosiri' : 'Reset Password')}
+                        : mode === 'admin_setup'
+                          ? 'Configure Admin Password & Sign In'
+                          : resetCodeSent
+                            ? (isSw ? 'Thibitisha na Weka Nenosiri' : 'Verify Code & Reset Password')
+                            : (isSw ? 'Tuma Msimbo wa Kuweka Upya' : 'Send Reset Code')}
                 </span>
               )}
             </button>
@@ -608,10 +743,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   {isSw ? 'Umeshajisajili? Ingia hapa' : 'Already registered? Sign in'}
                 </button>
               )}
-              {(mode === 'forgot_password' || mode === 'verify_email') && (
+              {(mode === 'forgot_password' || mode === 'verify_email' || mode === 'admin_setup') && (
                 <button
                   type="button"
-                  onClick={() => { setMode('login'); setErrorMessage(''); setSuccessMessage(''); }}
+                  onClick={() => {
+                    setMode('login');
+                    setResetCodeSent(false);
+                    setErrorMessage('');
+                    setSuccessMessage('');
+                  }}
                   className="text-xs font-bold text-teal-700 dark:text-teal-400 hover:underline"
                 >
                   {isSw ? '← Rudi Kwenye Kuingia' : '← Back to Sign In'}

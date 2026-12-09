@@ -64,6 +64,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [usersList, setUsersList] = useState<any[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [userActionNotice, setUserActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Admin Resolve Modal with Device Image Upload & AI Verification
@@ -180,27 +181,52 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  // Fetch registered users from backend API
-  const fetchUsers = async () => {
+  // Fetch registered users from protected backend API with verified Firebase Admin token
+  const fetchUsers = async (interactive = false) => {
+    setUserActionNotice(null);
+    if (!isFirebaseAdminVerified) {
+      if (!interactive) return;
+      const ok = await ensureFirebaseAdminSession();
+      if (!ok) return;
+    }
+
+    const activeUser = auth.currentUser;
+    if (!activeUser) return;
+
     setLoadingUsers(true);
     try {
-      const res = await fetch('/api/admin/users');
+      const token = await activeUser.getIdToken();
+      const res = await fetch('/api/admin/users', {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      });
       if (res.ok) {
         const data = await res.json();
         setUsersList(data);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setUserActionNotice({
+          type: 'error',
+          text: err.error || 'Administrator authorization is required to view registered accounts.'
+        });
       }
     } catch (err) {
       console.error('Failed to fetch admin users list:', err);
+      setUserActionNotice({
+        type: 'error',
+        text: 'Unable to load registered users right now.'
+      });
     } finally {
       setLoadingUsers(false);
     }
   };
 
   useEffect(() => {
-    if (activeSubTab === 'users') {
-      fetchUsers();
+    if (activeSubTab === 'users' && isFirebaseAdminVerified) {
+      fetchUsers(false);
     }
-  }, [activeSubTab]);
+  }, [activeSubTab, isFirebaseAdminVerified]);
 
   const handleDeleteClick = async (reportId: string, refNum: string) => {
     if (window.confirm(`Are you sure you want to delete report ${refNum || reportId}? This action cannot be undone.`)) {
@@ -217,9 +243,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleToggleUserSuspension = async (user: any) => {
     if (user.email === 'stephenkariuki955@gmail.com') {
-      alert('Administrator account cannot be suspended.');
+      setUserActionNotice({ type: 'error', text: 'Main administrator account cannot be suspended.' });
       return;
     }
+
+    const ok = await ensureFirebaseAdminSession();
+    if (!ok || !auth.currentUser) return;
 
     const isCurrentlySuspended = !!user.isSuspended;
     let reason = '';
@@ -235,22 +264,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     try {
+      const token = await auth.currentUser.getIdToken();
       const res = await fetch(`/api/admin/users/${user.id}/toggle-suspension`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
         body: JSON.stringify({ isSuspended: !isCurrentlySuspended, suspensionReason: reason })
       });
       if (res.ok) {
         const data = await res.json();
-        alert(data.message || 'User account status updated.');
-        fetchUsers();
+        setUserActionNotice({ type: 'success', text: data.message || 'User account status updated.' });
+        fetchUsers(false);
       } else {
-        const err = await res.json();
-        alert(err.error || 'Failed to update user status.');
+        const err = await res.json().catch(() => ({}));
+        setUserActionNotice({ type: 'error', text: err.error || 'Failed to update user status.' });
       }
     } catch (err) {
       console.error('Error toggling suspension:', err);
-      alert('Error updating user suspension status.');
+      setUserActionNotice({ type: 'error', text: 'Error updating user suspension status.' });
     }
   };
 
@@ -608,7 +641,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
 
             <button
-              onClick={fetchUsers}
+              onClick={() => fetchUsers(true)}
               className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-teal-600 flex items-center space-x-1 text-xs font-bold"
               title="Refresh users list"
             >
@@ -616,6 +649,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span>Refresh</span>
             </button>
           </div>
+
+          {userActionNotice && (
+            <div
+              className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between ${
+                userActionNotice.type === 'success'
+                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border border-red-200 text-red-800'
+              }`}
+            >
+              <span>{userActionNotice.text}</span>
+              <button
+                type="button"
+                onClick={() => setUserActionNotice(null)}
+                className="ml-3 text-[11px] font-bold hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {!isFirebaseAdminVerified && (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center justify-between gap-3">
+              <span>Verify your Google Admin session above to inspect and manage registered user accounts.</span>
+              <button
+                type="button"
+                onClick={() => fetchUsers(true)}
+                className="px-3 py-1.5 rounded-lg bg-teal-700 text-white font-bold shrink-0 hover:bg-teal-800 transition-colors"
+              >
+                Verify &amp; Load Users
+              </button>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">

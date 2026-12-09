@@ -118,7 +118,7 @@ export function downloadComplaintPdf(report: IssueReport, language: 'en' | 'sw' 
   doc.setTextColor(100, 116, 139);
   doc.setFontSize(7.5);
   doc.text('This document is electronically generated and digitally logged in the FixMyCountry Public Transparency Registry.', 18, pageHeight - 22);
-  doc.text(`Track status online at https://fixmycountry.co.ke/report/${report.referenceNumber}`, 18, pageHeight - 17);
+  doc.text(`Track status online at https://www.fixmycountry.co.ke/feed`, 18, pageHeight - 17);
 
   // Save PDF file
   doc.save(`FixMyCountry_Complaint_${report.referenceNumber}.pdf`);

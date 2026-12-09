@@ -1,22 +1,23 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { onAuthStateChanged, signInWithPopup } from 'firebase/auth';
 import { auth, googleProvider, isFirestoreQuotaError } from './firebase';
 import { Header } from './components/Header';
 import { LandingPage } from './components/LandingPage';
-import { PublicFeed } from './components/PublicFeed';
-import { InteractiveMap } from './components/InteractiveMap';
-import { AuthorityDirectory } from './components/AuthorityDirectory';
-import { AnalyticsDashboard } from './components/AnalyticsDashboard';
-import { AdminDashboard } from './components/AdminDashboard';
-import { AnonymousPortal } from './components/AnonymousPortal';
-import { ReportIssueModal } from './components/ReportIssueModal';
-import { ReportDetailModal } from './components/ReportDetailModal';
-import { AiAssistantDrawer } from './components/AiAssistantDrawer';
-import { AuthModal } from './components/AuthModal';
-import { SupportModal } from './components/SupportModal';
-import { AboutPage } from './components/AboutPage';
-import { TermsPage } from './components/TermsPage';
-import { HowItWorksPage } from './components/HowItWorksPage';
+
+const PublicFeed = lazy(() => import('./components/PublicFeed').then((m) => ({ default: m.PublicFeed })));
+const InteractiveMap = lazy(() => import('./components/InteractiveMap').then((m) => ({ default: m.InteractiveMap })));
+const AuthorityDirectory = lazy(() => import('./components/AuthorityDirectory').then((m) => ({ default: m.AuthorityDirectory })));
+const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then((m) => ({ default: m.AnalyticsDashboard })));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
+const AnonymousPortal = lazy(() => import('./components/AnonymousPortal').then((m) => ({ default: m.AnonymousPortal })));
+const ReportIssueModal = lazy(() => import('./components/ReportIssueModal').then((m) => ({ default: m.ReportIssueModal })));
+const ReportDetailModal = lazy(() => import('./components/ReportDetailModal').then((m) => ({ default: m.ReportDetailModal })));
+const AiAssistantDrawer = lazy(() => import('./components/AiAssistantDrawer').then((m) => ({ default: m.AiAssistantDrawer })));
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const SupportModal = lazy(() => import('./components/SupportModal').then((m) => ({ default: m.SupportModal })));
+const AboutPage = lazy(() => import('./components/AboutPage').then((m) => ({ default: m.AboutPage })));
+const TermsPage = lazy(() => import('./components/TermsPage').then((m) => ({ default: m.TermsPage })));
+const HowItWorksPage = lazy(() => import('./components/HowItWorksPage').then((m) => ({ default: m.HowItWorksPage })));
 
 import { IssueReport, AuthorityInfo, UserProfile, AnalyticsStats } from './types';
 import { INITIAL_REPORTS, INITIAL_AUTHORITIES } from './data/initialData';
@@ -62,15 +63,133 @@ function getOrCreateBrowserActorId(): string {
   }
 }
 
+const CANONICAL_ORIGIN = 'https://www.fixmycountry.co.ke';
+
+const TAB_TO_PATH: Record<string, string> = {
+  home: '/',
+  landing: '/',
+  feed: '/feed',
+  map: '/map',
+  directory: '/directory',
+  analytics: '/analytics',
+  'how-it-works': '/how-it-works',
+  about: '/about',
+  anonymous: '/anonymous',
+  terms: '/terms',
+  admin: '/admin'
+};
+
+const ROUTE_SEO_META: Record<
+  string,
+  { title: string; titleSw: string; description: string; noIndex?: boolean }
+> = {
+  landing: {
+    title: 'FixMyCountry Kenya | Citizen Civic Issue Reporting & Tracking',
+    titleSw: 'FixMyCountry Kenya | Kuripoti Kero za Wananchi na Ufuatiliaji',
+    description:
+      'Report public infrastructure issues across Kenya\'s 47 counties, track real-time resolutions, and hold civic authorities accountable on www.fixmycountry.co.ke.'
+  },
+  feed: {
+    title: 'Public Civic Feed | FixMyCountry Kenya',
+    titleSw: 'Ripoti za Umma | FixMyCountry Kenya',
+    description:
+      'Browse verified public infrastructure reports, citizen updates, and county authority responses across Kenya.'
+  },
+  map: {
+    title: 'Interactive Issue Map | FixMyCountry Kenya',
+    titleSw: 'Ramani ya Kero | FixMyCountry Kenya',
+    description:
+      'Explore live geo-located infrastructure reports, road hazards, and utility disruptions across all 47 Kenyan counties.'
+  },
+  directory: {
+    title: 'Kenyan Authorities Directory | FixMyCountry Kenya',
+    titleSw: 'Orodha ya Mamlaka | FixMyCountry Kenya',
+    description:
+      'Find official county departments, KeNHA, KURA, KERRA, water utilities, and emergency contacts in Kenya.'
+  },
+  analytics: {
+    title: 'National Civic Analytics | FixMyCountry Kenya',
+    titleSw: 'Takwimu za Kitaifa | FixMyCountry Kenya',
+    description:
+      'View county resolution rates, category trends, and agency response benchmarks across Kenya.'
+  },
+  'how-it-works': {
+    title: 'How It Works | FixMyCountry Kenya',
+    titleSw: 'Jinsi Inavyofanya Kazi | FixMyCountry Kenya',
+    description:
+      'Learn how to document civic defects, match responsible Kenyan agencies, choose anonymity, and verify completed repairs.'
+  },
+  about: {
+    title: 'About Us & Data Protection | FixMyCountry Kenya',
+    titleSw: 'Kuhusu Sisi na Ulinzi wa Data | FixMyCountry Kenya',
+    description:
+      'Discover FixMyCountry\'s independent civic mission, Kenyan Data Protection Act alignment, and citizen privacy safeguards.'
+  },
+  anonymous: {
+    title: 'Confidential & Whistleblower Portal | FixMyCountry Kenya',
+    titleSw: 'Lango la Ripoti za Siri | FixMyCountry Kenya',
+    description:
+      'Submit anonymous or strictly confidential civic, safety, and anti-corruption reports with tracking code protection.'
+  },
+  terms: {
+    title: 'Terms, Conditions & Privacy | FixMyCountry Kenya',
+    titleSw: 'Masharti, Vigezo na Faragha | FixMyCountry Kenya',
+    description:
+      'Read FixMyCountry Kenya\'s terms of service, anonymous reporting protections, and data governance policies.'
+  },
+  admin: {
+    title: 'Admin Moderation Console | FixMyCountry Kenya',
+    titleSw: 'Dashibodi ya Msimamizi | FixMyCountry Kenya',
+    description: 'Platform moderation and administrative controls.',
+    noIndex: true
+  }
+};
+
+function getTabFromPathname(pathname: string): string {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  const match = Object.entries(TAB_TO_PATH).find(
+    ([tab, path]) => tab !== 'home' && path === normalized
+  );
+  return match ? match[0] : 'landing';
+}
+
+function updateMetaTag(selector: string, attribute: 'name' | 'property', key: string, content: string) {
+  let el = document.querySelector<HTMLMetaElement>(selector);
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute(attribute, key);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
+
 export default function App() {
-  // Navigation State
-  const [activeTab, setActiveTab] = useState<string>('home');
-  const navigateToTab = (tab: string) => {
-    setActiveTab(tab);
+  // Navigation State with clean browser URL synchronization
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'landing';
+    return getTabFromPathname(window.location.pathname);
+  });
+
+  const navigateToTab = useCallback((tab: string) => {
+    const normalizedTab = tab === 'home' ? 'landing' : tab;
+    setActiveTab(normalizedTab);
     if (typeof window !== 'undefined') {
+      const targetPath = TAB_TO_PATH[normalizedTab] || '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ tab: normalizedTab }, '', targetPath);
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setActiveTab(getTabFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const [language, setLanguage] = useState<'en' | 'sw'>('en');
   const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => {
@@ -88,9 +207,35 @@ export default function App() {
 
   useEffect(() => {
     if (activeTab === 'admin' && !isAdmin) {
-      setActiveTab('landing');
+      navigateToTab('landing');
     }
-  }, [activeTab, isAdmin]);
+  }, [activeTab, isAdmin, navigateToTab]);
+
+  // Dynamic per-route SEO metadata & canonical www URL sync
+  useEffect(() => {
+    const resolvedTab = activeTab === 'home' ? 'landing' : activeTab;
+    const seo = ROUTE_SEO_META[resolvedTab] || ROUTE_SEO_META.landing;
+    const path = TAB_TO_PATH[resolvedTab] || '/';
+    const canonicalUrl = `${CANONICAL_ORIGIN}${path}`;
+    const resolvedTitle = language === 'sw' ? seo.titleSw : seo.title;
+
+    document.title = resolvedTitle;
+    updateMetaTag('meta[name="description"]', 'name', 'description', seo.description);
+    updateMetaTag('meta[name="robots"]', 'name', 'robots', seo.noIndex ? 'noindex, nofollow' : 'index, follow');
+    updateMetaTag('meta[property="og:title"]', 'property', 'og:title', resolvedTitle);
+    updateMetaTag('meta[property="og:description"]', 'property', 'og:description', seo.description);
+    updateMetaTag('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+    updateMetaTag('meta[name="twitter:title"]', 'name', 'twitter:title', resolvedTitle);
+    updateMetaTag('meta[name="twitter:description"]', 'name', 'twitter:description', seo.description);
+
+    let canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonicalEl) {
+      canonicalEl = document.createElement('link');
+      canonicalEl.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonicalEl);
+    }
+    canonicalEl.setAttribute('href', canonicalUrl);
+  }, [activeTab, language]);
 
   const handleLogin = (user: UserProfile) => {
     setCurrentUser(user);
@@ -98,7 +243,7 @@ export default function App() {
       localStorage.setItem('fmc_user', JSON.stringify(user));
     } catch {}
     if (user?.email?.toLowerCase() === 'stephenkariuki955@gmail.com') {
-      setActiveTab('admin');
+      navigateToTab('admin');
     }
   };
 
@@ -690,128 +835,146 @@ export default function App() {
             openReportModal={() => setIsReportModalOpen(true)}
             openReportDetail={(report) => setSelectedReportDetail(report)}
             openSupportModal={() => setIsSupportModalOpen(true)}
-            setActiveTab={setActiveTab}
+            setActiveTab={navigateToTab}
             toggleAffected={toggleAffected}
             language={language}
           />
         )}
 
-        {activeTab === 'feed' && (
-          <PublicFeed
-            reports={reports}
-            openReportDetail={(report) => setSelectedReportDetail(report)}
-            toggleAffected={toggleAffected}
-            bookmarkedIds={bookmarkedIds}
-            toggleBookmark={toggleBookmark}
-            language={language}
-            openReportModal={() => setIsReportModalOpen(true)}
-            hasMoreReports={hasMoreReports}
-            onLoadMoreReports={handleLoadMoreReports}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 text-center text-xs font-semibold text-slate-500">
+              {language === 'sw' ? 'Inapakia ukurasa...' : 'Loading view...'}
+            </div>
+          }
+        >
+          {activeTab === 'feed' && (
+            <PublicFeed
+              reports={reports}
+              openReportDetail={(report) => setSelectedReportDetail(report)}
+              toggleAffected={toggleAffected}
+              bookmarkedIds={bookmarkedIds}
+              toggleBookmark={toggleBookmark}
+              language={language}
+              openReportModal={() => setIsReportModalOpen(true)}
+              hasMoreReports={hasMoreReports}
+              onLoadMoreReports={handleLoadMoreReports}
+            />
+          )}
 
-        {activeTab === 'anonymous' && (
-          <AnonymousPortal
-            reports={reports}
-            onSubmitSensitiveReport={handleSubmitSensitiveReport}
-            openReportDetail={(report) => setSelectedReportDetail(report)}
-            language={language}
-          />
-        )}
+          {activeTab === 'anonymous' && (
+            <AnonymousPortal
+              reports={reports}
+              onSubmitSensitiveReport={handleSubmitSensitiveReport}
+              openReportDetail={(report) => setSelectedReportDetail(report)}
+              language={language}
+            />
+          )}
 
-        {activeTab === 'map' && (
-          <InteractiveMap
-            reports={reports}
-            openReportDetail={(report) => setSelectedReportDetail(report)}
-            language={language}
-          />
-        )}
+          {activeTab === 'map' && (
+            <InteractiveMap
+              reports={reports}
+              openReportDetail={(report) => setSelectedReportDetail(report)}
+              language={language}
+            />
+          )}
 
-        {activeTab === 'directory' && (
-          <AuthorityDirectory authorities={authorities} language={language} />
-        )}
+          {activeTab === 'directory' && (
+            <AuthorityDirectory authorities={authorities} language={language} />
+          )}
 
-        {activeTab === 'analytics' && (
-          <AnalyticsDashboard
-            stats={stats}
-            language={language}
-            lastUpdatedAt={lastStatsUpdatedAt}
-            isAdmin={isAdmin}
-            onRefreshLiveStats={isAdmin ? handleAdminRefreshAnalytics : undefined}
-          />
-        )}
+          {activeTab === 'analytics' && (
+            <AnalyticsDashboard
+              stats={stats}
+              language={language}
+              lastUpdatedAt={lastStatsUpdatedAt}
+              isAdmin={isAdmin}
+              onRefreshLiveStats={isAdmin ? handleAdminRefreshAnalytics : undefined}
+            />
+          )}
 
-        {activeTab === 'admin' && isAdmin && (
-          <AdminDashboard
-            reports={reports}
-            authorities={authorities}
-            openReportDetail={(report) => setSelectedReportDetail(report)}
-            onUpdateReportStatus={handleUpdateReportStatus}
-            onDeleteReport={handleDeleteReport}
-            language={language}
-          />
-        )}
+          {activeTab === 'admin' && isAdmin && (
+            <AdminDashboard
+              reports={reports}
+              authorities={authorities}
+              openReportDetail={(report) => setSelectedReportDetail(report)}
+              onUpdateReportStatus={handleUpdateReportStatus}
+              onDeleteReport={handleDeleteReport}
+              language={language}
+            />
+          )}
 
-        {activeTab === 'about' && (
-          <AboutPage
-            language={language}
-            onNavigate={navigateToTab}
-            openReportModal={() => setIsReportModalOpen(true)}
-          />
-        )}
+          {activeTab === 'about' && (
+            <AboutPage
+              language={language}
+              onNavigate={navigateToTab}
+              openReportModal={() => setIsReportModalOpen(true)}
+            />
+          )}
 
-        {activeTab === 'how-it-works' && (
-          <HowItWorksPage
-            language={language}
-            onNavigate={navigateToTab}
-            openReportModal={() => setIsReportModalOpen(true)}
-          />
-        )}
+          {activeTab === 'how-it-works' && (
+            <HowItWorksPage
+              language={language}
+              onNavigate={navigateToTab}
+              openReportModal={() => setIsReportModalOpen(true)}
+            />
+          )}
 
-        {activeTab === 'terms' && (
-          <TermsPage
-            language={language}
-            onNavigate={navigateToTab}
-          />
-        )}
+          {activeTab === 'terms' && (
+            <TermsPage
+              language={language}
+              onNavigate={navigateToTab}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Modals & AI Assistant Floating Drawer */}
-      <ReportIssueModal
-        isOpen={isReportModalOpen}
-        onClose={() => setIsReportModalOpen(false)}
-        onSubmitReport={handleCreateReport}
-        language={language}
-        currentUser={currentUser}
-      />
+      <Suspense fallback={null}>
+        {isReportModalOpen && (
+          <ReportIssueModal
+            isOpen={isReportModalOpen}
+            onClose={() => setIsReportModalOpen(false)}
+            onSubmitReport={handleCreateReport}
+            language={language}
+            currentUser={currentUser}
+          />
+        )}
 
-      <ReportDetailModal
-        report={selectedReportDetail}
-        onClose={() => setSelectedReportDetail(null)}
-        toggleAffected={toggleAffected}
-        onAddComment={handleAddComment}
-        onResolveReport={handleResolveReport}
-        language={language}
-      />
+        {selectedReportDetail && (
+          <ReportDetailModal
+            report={selectedReportDetail}
+            onClose={() => setSelectedReportDetail(null)}
+            toggleAffected={toggleAffected}
+            onAddComment={handleAddComment}
+            onResolveReport={handleResolveReport}
+            language={language}
+          />
+        )}
 
-      <AuthModal
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
-        language={language}
-        currentUser={currentUser}
-        onLogin={handleLogin}
-        onLogout={handleLogout}
-      />
+        {isAuthModalOpen && (
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => setIsAuthModalOpen(false)}
+            language={language}
+            currentUser={currentUser}
+            onLogin={handleLogin}
+            onLogout={handleLogout}
+          />
+        )}
 
-      <SupportModal
-        isOpen={isSupportModalOpen}
-        onClose={() => setIsSupportModalOpen(false)}
-        language={language}
-        userEmail={currentUser?.email}
-        userName={currentUser?.name}
-      />
+        {isSupportModalOpen && (
+          <SupportModal
+            isOpen={isSupportModalOpen}
+            onClose={() => setIsSupportModalOpen(false)}
+            language={language}
+            userEmail={currentUser?.email}
+            userName={currentUser?.name}
+          />
+        )}
 
-      <AiAssistantDrawer language={language} />
+        <AiAssistantDrawer language={language} />
+      </Suspense>
 
       {/* Footer */}
       <footer className="border-t border-slate-200 bg-white mt-16">
