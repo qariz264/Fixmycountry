@@ -233,12 +233,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           if (data.verificationToken) {
             setVerificationToken(data.verificationToken);
           }
+          setVerificationCodeInput('');
+          setErrorMessage('');
+          setSuccessMessage('');
           setMode('verify_email');
-          setSuccessMessage(
-            data.message || (isSw 
-              ? `Msimbo wa uhakiki wa tarakimu 6 umetumwa kwa ${email}.`
-              : `A 6-digit verification code has been sent to ${email}. Please enter it below to complete registration.`)
-          );
           setLoading(false);
           return;
         }
@@ -269,8 +267,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             if (data.verificationToken) {
               setVerificationToken(data.verificationToken);
             }
+            setVerificationCodeInput('');
+            setErrorMessage('');
+            setSuccessMessage('');
             setMode('verify_email');
-            setErrorMessage(data.error || (isSw ? 'Anwani yako ya barua pepe inahitaji uhakiki wa msimbo kwanza.' : 'Your email address requires verification before logging in.'));
             setLoading(false);
             return;
           }
@@ -325,9 +325,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     ? (isSw ? 'Ingia Kwenye Jukwaa' : 'Citizen Sign In') 
                     : mode === 'signup'
                       ? (isSw ? 'Sajili Akaunti Mpya' : 'Register Citizen Account')
-                      : mode === 'admin_setup'
-                        ? 'Administrator First-Time Setup'
-                        : (isSw ? 'Badilisha Nenosiri' : 'Reset Account Password'))}
+                      : mode === 'verify_email'
+                        ? (isSw ? 'Thibitisha Barua Pepe' : 'Verify Your Email')
+                        : mode === 'admin_setup'
+                          ? 'Administrator First-Time Setup'
+                          : (isSw ? 'Badilisha Nenosiri' : 'Reset Account Password'))}
             </h2>
           </div>
           <button 
@@ -459,20 +461,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
-            {mode === 'verify_email' && (
-              <div className="p-3 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 rounded-2xl text-teal-900 dark:text-teal-200 text-xs space-y-1">
-                <div className="font-bold flex items-center space-x-1.5 text-teal-800 dark:text-teal-300">
-                  <Mail className="w-4 h-4 text-teal-600 shrink-0" />
-                  <span>{isSw ? 'Thibitisha Anwani ya Barua Pepe' : 'Email Verification Required'}</span>
-                </div>
-                <p className="text-[11px] text-teal-700 dark:text-teal-300">
-                  {isSw
-                    ? `Tumetuma msimbo wa tarakimu 6 kwa barua pepe: ${pendingVerificationEmail || email}`
-                    : `We sent a 6-digit verification code to ${pendingVerificationEmail || email}. Enter it below to complete registration.`}
-                </p>
-              </div>
-            )}
-
             {errorMessage && (
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-semibold">
                 {errorMessage}
@@ -488,61 +476,67 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             {mode === 'verify_email' ? (
               <div className="space-y-4">
-                <div className="p-3 bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-900 rounded-xl text-teal-900 dark:text-teal-200 text-xs flex items-start space-x-2.5">
-                  <Mail className="w-4 h-4 text-teal-600 mt-0.5 shrink-0" />
-                  <div className="space-y-0.5">
-                    <p className="font-bold">
-                      {isSw ? 'Msimbo wa Uhakiki Umetumwa' : 'Verification Code Dispatched to Email'}
-                    </p>
-                    <p className="text-[11px] text-teal-800 dark:text-teal-300">
-                      {isSw
-                        ? `Tafadhali fungua barua pepe yako (${pendingVerificationEmail || email}) na unakili msimbo wa tarakimu 6 uliotumwa.`
-                        : `Please check your email inbox (${pendingVerificationEmail || email}) and enter the 6-digit verification code below.`}
-                    </p>
+                <div className="text-center space-y-1.5 pt-1">
+                  <div className="w-11 h-11 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto">
+                    <Mail className="w-5 h-5" />
                   </div>
+                  <p className="text-xs text-slate-600">
+                    {isSw
+                      ? 'Ingiza msimbo wa tarakimu 6 uliotumwa kwa:'
+                      : 'Enter the 6-digit code sent to:'}
+                  </p>
+                  <p className="text-sm font-bold text-slate-900 break-all">
+                    {pendingVerificationEmail || email}
+                  </p>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    {isSw ? 'Weka Msimbo wa Uhakiki (Tarakimu 6)' : 'Enter 6-Digit Verification Code'}
+                  <label htmlFor="otp-code-input" className="sr-only">
+                    {isSw ? 'Msimbo wa tarakimu 6' : '6-digit verification code'}
                   </label>
-                  <div className="relative">
-                    <KeyRound className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-                    <input
-                      type="text"
-                      maxLength={6}
-                      value={verificationCodeInput}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, '');
-                        setVerificationCodeInput(val);
-                        if (val.length === 6) {
-                          executeCodeVerification(val);
-                        }
-                      }}
-                      placeholder="123456"
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-mono font-bold tracking-widest bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-teal-500 outline-none text-center"
-                      required
-                    />
-                  </div>
+                  <input
+                    id="otp-code-input"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    maxLength={6}
+                    value={verificationCodeInput}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/\D/g, '');
+                      setVerificationCodeInput(val);
+                      if (val.length === 6) {
+                        executeCodeVerification(val);
+                      }
+                    }}
+                    placeholder="• • • • • •"
+                    className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-2xl font-mono font-extrabold tracking-[0.45em] bg-slate-50 text-slate-900 focus:bg-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none text-center transition-all"
+                    required
+                  />
                 </div>
 
-                <div className="flex items-center justify-between text-xs pt-1">
+                <div className="flex items-center justify-between text-xs pt-0.5">
                   <button
                     type="button"
                     onClick={handleResendCode}
                     disabled={resendingCode}
-                    className="text-teal-700 dark:text-teal-400 font-bold hover:underline flex items-center space-x-1"
+                    className="text-teal-700 font-semibold hover:underline flex items-center space-x-1.5 disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${resendingCode ? 'animate-spin' : ''}`} />
-                    <span>{isSw ? 'Tuma Msimbo Tena' : 'Resend Code'}</span>
+                    <span>{resendingCode ? (isSw ? 'Inatuma...' : 'Sending...') : (isSw ? 'Tuma msimbo tena' : 'Resend code')}</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => { setMode('signup'); setErrorMessage(''); setSuccessMessage(''); }}
-                    className="text-slate-500 hover:text-slate-900 dark:hover:text-white font-semibold"
+                    onClick={() => {
+                      setMode('signup');
+                      setVerificationCodeInput('');
+                      setErrorMessage('');
+                      setSuccessMessage('');
+                    }}
+                    className="text-slate-500 hover:text-slate-900 font-medium"
                   >
-                    {isSw ? 'Badilisha Barua Pepe' : 'Change Email'}
+                    {isSw ? 'Badilisha barua pepe' : 'Change email'}
                   </button>
                 </div>
               </div>
@@ -699,7 +693,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || (mode === 'verify_email' && verificationCodeInput.length !== 6)}
               className="w-full py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-teal-400 text-white font-bold text-xs shadow-md shadow-teal-700/20 flex items-center justify-center space-x-2 transition-all"
             >
               {loading ? (
@@ -714,7 +708,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     : mode === 'signup'
                       ? (isSw ? 'Sajili Akaunti ya Raia' : 'Create Verified Citizen Account')
                       : mode === 'verify_email'
-                        ? (isSw ? 'Hakiki Barua Pepe' : 'Verify Email & Complete Registration')
+                        ? (isSw ? 'Thibitisha Msimbo' : 'Verify Code')
                         : mode === 'admin_setup'
                           ? 'Configure Admin Password & Sign In'
                           : resetCodeSent

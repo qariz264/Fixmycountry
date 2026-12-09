@@ -23,12 +23,21 @@ function getCandidateResendApiKeys(): string[] {
   return keys;
 }
 
-function getSenderAddress(): string {
-  const envFrom = process.env.RESEND_FROM_EMAIL?.trim();
-  if (envFrom && envFrom.includes('@') && !envFrom.startsWith('re_')) {
-    return envFrom;
-  }
-  return 'FixMyCountry Kenya <onboarding@resend.dev>';
+function getCandidateSenderAddresses(): string[] {
+  const candidates: string[] = [];
+  const addIfSender = (val?: string) => {
+    if (val && typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed.includes('@') && !trimmed.startsWith('re_') && !candidates.includes(trimmed)) {
+        candidates.push(trimmed);
+      }
+    }
+  };
+
+  addIfSender(process.env.RESEND_FROM_EMAIL);
+  addIfSender('FixMyCountry Kenya <noreply@fixmycountry.co.ke>');
+  addIfSender('FixMyCountry Kenya <noreply@www.fixmycountry.co.ke>');
+  return candidates;
 }
 
 interface SendVerificationEmailResult {
@@ -40,7 +49,8 @@ interface SendVerificationEmailResult {
 async function sendVerificationEmail(
   recipientEmail: string,
   code: string,
-  recipientName?: string
+  recipientName?: string,
+  purpose: 'verify' | 'reset' = 'verify'
 ): Promise<SendVerificationEmailResult> {
   const apiKeys = getCandidateResendApiKeys();
   if (apiKeys.length === 0) {
@@ -52,30 +62,35 @@ async function sendVerificationEmail(
     };
   }
 
-  const fromAddress = getSenderAddress();
+  const senders = getCandidateSenderAddresses();
+  const isReset = purpose === 'reset';
+  const subject = isReset
+    ? `FixMyCountry Password Reset Code: ${code}`
+    : `FixMyCountry Verification Code: ${code}`;
+  const headline = isReset ? 'Password Reset Code' : 'Verify Your Email';
+  const intro = isReset
+    ? 'Use the 6-digit code below to reset your FixMyCountry account password:'
+    : 'Use the 6-digit code below to verify your email and activate your FixMyCountry account:';
 
   const htmlBody = `
-    <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-      <div style="text-align: center; margin-bottom: 24px;">
-        <h1 style="color: #0f766e; margin: 0; font-size: 24px; font-weight: 800;">FixMyCountry Kenya 🇰🇪</h1>
-        <p style="color: #64748b; font-size: 14px; margin-top: 4px;">Citizen Verification & Civic Reporting</p>
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 28px; border: 1px solid #e2e8f0; border-radius: 14px; background-color: #ffffff;">
+      <div style="margin-bottom: 20px;">
+        <h1 style="color: #0f766e; margin: 0; font-size: 20px; font-weight: 800;">FixMyCountry Kenya</h1>
+        <p style="color: #64748b; font-size: 13px; margin: 4px 0 0;">${headline}</p>
       </div>
-      <hr style="border: none; border-top: 1px solid #e2e8f0; margin-bottom: 24px;" />
-      <p style="font-size: 15px; color: #334155;">Jambo ${recipientName ? recipientName : 'Citizen'},</p>
-      <p style="font-size: 14px; color: #334155; line-height: 1.5;">
-        Thank you for joining <strong>FixMyCountry Kenya</strong>. Please use the following 6-digit verification code to complete your registration and activate your account:
-      </p>
-      <div style="text-align: center; margin: 28px 0;">
-        <div style="display: inline-block; font-family: monospace; font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #0f766e; background-color: #f0fdf4; border: 2px dashed #16a34a; padding: 12px 28px; border-radius: 8px;">
+      <p style="font-size: 14px; color: #334155; margin: 0 0 12px;">Hello ${recipientName ? recipientName : 'Citizen'},</p>
+      <p style="font-size: 14px; color: #334155; line-height: 1.5; margin: 0 0 22px;">${intro}</p>
+      <div style="text-align: center; margin: 22px 0;">
+        <div style="display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #0f766e; background-color: #f0fdfa; border: 1px solid #99f6e4; padding: 14px 28px; border-radius: 10px;">
           ${code}
         </div>
       </div>
-      <p style="font-size: 13px; color: #64748b; line-height: 1.5;">
-        Enter this code in the app to activate your citizen profile. If you did not request this verification code, please disregard this email.
+      <p style="font-size: 12px; color: #64748b; line-height: 1.5; margin: 0;">
+        This code expires in 15 minutes. If you did not request it, you can safely ignore this email.
       </p>
-      <hr style="border: none; border-top: 1px solid #e2e8f0; margin-top: 32px; margin-bottom: 16px;" />
-      <p style="font-size: 11px; color: #94a3b8; text-align: center;">
-        FixMyCountry Kenya • Civic Transparency & Community Service Engine
+      <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0 14px;" />
+      <p style="font-size: 11px; color: #94a3b8; margin: 0;">
+        FixMyCountry Kenya • www.fixmycountry.co.ke
       </p>
     </div>
   `;
@@ -83,39 +98,46 @@ async function sendVerificationEmail(
   let lastError = 'Failed to deliver email.';
 
   for (const apiKey of apiKeys) {
-    try {
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          from: fromAddress,
-          to: [recipientEmail],
-          subject: `Your FixMyCountry Verification Code: ${code}`,
-          html: htmlBody
-        })
-      });
+    for (const fromAddress of senders) {
+      try {
+        const response = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            from: fromAddress,
+            to: [recipientEmail],
+            subject,
+            html: htmlBody
+          })
+        });
 
-      const data: any = await response.json().catch(() => null);
+        const data: any = await response.json().catch(() => null);
 
-      if (response.ok && data?.id) {
-        console.log(`[RESEND REAL EMAIL SUCCESS] Dispatched OTP [${code}] to ${recipientEmail} via Resend (ID: ${data.id})`);
-        return { success: true, resendSent: true };
-      }
+        if (response.ok && data?.id) {
+          console.log(`[RESEND REAL EMAIL SUCCESS] Dispatched OTP to ${recipientEmail} from ${fromAddress} (ID: ${data.id})`);
+          return { success: true, resendSent: true };
+        }
 
-      const errorMsg: string = data?.message || 'Email delivery failed';
-      console.warn(`[RESEND NOTICE] Attempt with key ${apiKey.slice(0, 7)}... failed (${response.status}): ${errorMsg}`);
-      lastError = errorMsg;
-
-      if (response.status === 403 || errorMsg.toLowerCase().includes('testing emails')) {
+        const errorMsg: string = data?.message || 'Email delivery failed';
+        console.warn(`[RESEND NOTICE] Attempt with ${fromAddress} failed (${response.status}): ${errorMsg}`);
         lastError = errorMsg;
+
+        // Only try alternate sender if the failure is related to the sender domain
+        const isSenderDomainIssue =
+          response.status === 403 ||
+          errorMsg.toLowerCase().includes('domain') ||
+          errorMsg.toLowerCase().includes('not verified');
+        if (!isSenderDomainIssue) {
+          break;
+        }
+      } catch (err: any) {
+        console.warn(`[RESEND EXCEPTION] Error calling Resend API:`, err?.message || err);
+        lastError = err?.message || 'Network error communicating with email provider.';
         break;
       }
-    } catch (err: any) {
-      console.warn(`[RESEND EXCEPTION] Error calling Resend API:`, err?.message || err);
-      lastError = err?.message || 'Network error communicating with email provider.';
     }
   }
 
@@ -436,7 +458,7 @@ apiApp.post('/api/auth/verify-email', (req, res) => {
     return res.json({ success: true, user: userWithoutPassword, message: 'Your email address is already verified!' });
   }
 
-  if (user.verificationCode && user.verificationCode.trim() !== cleanCode) {
+  if (!user.verificationCode || user.verificationCode.trim() !== cleanCode) {
     return res.status(400).json({ error: 'Invalid verification code. Please check your email and try again.' });
   }
 
@@ -621,7 +643,7 @@ apiApp.post('/api/auth/request-password-reset', async (req, res) => {
   }
 
   const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
-  const dispatchResult = await sendVerificationEmail(user.email, resetCode, user.name);
+  const dispatchResult = await sendVerificationEmail(user.email, resetCode, user.name, 'reset');
   if (!dispatchResult.resendSent) {
     return res.status(400).json({
       error: `Could not dispatch password reset code to ${user.email}: ${dispatchResult.error || 'email service unavailable'}.`
