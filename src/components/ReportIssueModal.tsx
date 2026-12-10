@@ -18,7 +18,7 @@ import { IssueCategory, UrgencyLevel, IssueReport, AuthorityInfo, UserProfile } 
 import { KENYA_COUNTIES } from '../data/initialData';
 import { getAuthorityForCategory, detectRoadAuthority, getCategoryAuthorityGuidance, ALL_AUTHORITIES } from '../utils/authorityMatcher';
 import { searchKenyanLocations, LocationSuggestion, KENYAN_LOCATION_SUGGESTIONS } from '../data/kenyanLocations';
-import { compressImageFile, isShareableMediaUrl } from '../utils/imageUtils';
+import { compressImageFile, compressDataUrlToBudget, isShareableMediaUrl } from '../utils/imageUtils';
 import { extractImageExifGps } from '../utils/exifGps';
 import { isFirestoreQuotaError } from '../firebase';
 
@@ -62,12 +62,14 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   const [locationSearchQuery, setLocationSearchQuery] = useState('');
   const [showLocationDropdown, setShowLocationDropdown] = useState(false);
   const [pinnedLocationLabel, setPinnedLocationLabel] = useState('');
+  const [locationConfirmed, setLocationConfirmed] = useState(false);
 
   // Authority & Road Jurisdiction Routing State
   const [roadJurisdiction, setRoadJurisdiction] = useState<'auto' | 'kenha' | 'kura' | 'kerra' | 'county'>('auto');
   const [selectedAuthorityId, setSelectedAuthorityId] = useState<string>('');
   const [showAuthorityPicker, setShowAuthorityPicker] = useState(false);
   const [authoritySearchFilter, setAuthoritySearchFilter] = useState('');
+  const [categoryLockedByUser, setCategoryLockedByUser] = useState(false);
 
   const isRoadCategory = category === 'Roads' || category === 'Pothole' || category === 'Broken Traffic Lights';
 
@@ -77,6 +79,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
 
   const handleCategoryChange = (newCat: IssueCategory) => {
     setCategory(newCat);
+    setCategoryLockedByUser(true);
     setSelectedAuthorityId(''); // Reset manual override to automatically match the correct statutory authority
     setRoadJurisdiction('auto');
   };
@@ -92,16 +95,19 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       const custom = ALL_AUTHORITIES.find(a => a.id === selectedAuthorityId);
       if (custom) return custom;
     }
+    const effectiveTown = town.trim() || pinnedLocationLabel || locationSearchQuery.trim();
+    const effectiveAddress = address.trim() || pinnedLocationLabel || locationSearchQuery.trim();
     return getAuthorityForCategory(category, county, {
       roadJurisdiction: roadJurisdiction === 'auto' ? undefined : roadJurisdiction,
-      locationText: `${town} ${address} ${constituency} ${ward} ${locationSearchQuery}`,
+      locationText: `${effectiveTown} ${effectiveAddress} ${constituency} ${ward} ${locationSearchQuery}`,
       title,
       description,
-      town,
-      address,
-      ward
+      town: effectiveTown,
+      address: effectiveAddress,
+      ward,
+      constituency
     });
-  }, [selectedAuthorityId, category, county, roadJurisdiction, town, address, constituency, ward, locationSearchQuery, title, description]);
+  }, [selectedAuthorityId, category, county, roadJurisdiction, town, address, pinnedLocationLabel, constituency, ward, locationSearchQuery, title, description]);
 
   const handleSelectLocationSuggestion = (loc: LocationSuggestion) => {
     setCounty(loc.county);
@@ -113,6 +119,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     setLongitude(loc.longitude);
     setPinnedLocationLabel(loc.label);
     setLocationSearchQuery(loc.label);
+    setLocationConfirmed(true);
     setShowLocationDropdown(false);
   };
 
@@ -124,6 +131,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       setLocationSearchQuery(locLabel);
       setTown(locLabel);
       setPinnedLocationLabel(locLabel);
+      setLocationConfirmed(true);
       setShowLocationDropdown(true);
     }
   };
@@ -133,6 +141,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     setTown(locationSearchQuery.trim());
     setAddress(locationSearchQuery.trim());
     setPinnedLocationLabel(locationSearchQuery.trim());
+    setLocationConfirmed(true);
     setShowLocationDropdown(false);
   };
 
@@ -204,6 +213,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
         if (nextAddress) setAddress(nextAddress);
         setPinnedLocationLabel(nextLabel);
         setLocationSearchQuery(nextLabel);
+        setLocationConfirmed(true);
         setGpsStatusMessage(
           source === 'exif'
             ? (language === 'sw'
@@ -236,6 +246,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
 
     const fallbackLabel = `GPS Coordinates: ${roundedLat}, ${roundedLng}`;
     setPinnedLocationLabel(fallbackLabel);
+    setLocationConfirmed(true);
     setGpsStatusMessage(
       source === 'exif'
         ? `Photo GPS extracted: ${roundedLat}, ${roundedLng}`
@@ -289,7 +300,15 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     }
   };
 
-  // Generate full report (category, urgency, title, description, assessment & complaint letter) from uploaded photo(s) + location
+  // Prepare compact (~960px / <90KB) AI inspection frames while preserving Full HD photos in state
+  const prepareAiInspectionPhotos = async (rawList: string[]): Promise<string[]> => {
+    const picked = rawList.filter((p) => p.startsWith('data:image')).slice(0, 2);
+    return Promise.all(
+      picked.map((p) => compressDataUrlToBudget(p, 90_000, 960, 0.78).catch(() => p))
+    );
+  };
+
+  // Generate full report (category, urgency, title, description, authority routing & complaint letter) from uploaded photo(s) + exact location
   const handleGenerateReportFromMedia = async (
     overridePhotos?: string[],
     overrideLocation?: {
@@ -300,26 +319,33 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       address?: string;
       latitude?: number | null;
       longitude?: number | null;
+      confirmed?: boolean;
     }
   ) => {
     if (generatingFullReport) return;
     const activePhotos = overridePhotos ?? photos;
+    const typedSearch = locationSearchQuery.trim();
     const locCounty = overrideLocation?.county || county;
     const locConstituency = overrideLocation?.constituency ?? constituency.trim();
     const locWard = overrideLocation?.ward ?? ward.trim();
-    const locTown = overrideLocation?.town ?? (town.trim() || pinnedLocationLabel);
-    const locAddress = overrideLocation?.address ?? (address.trim() || pinnedLocationLabel);
+    const locTown = overrideLocation?.town ?? (town.trim() || pinnedLocationLabel || typedSearch);
+    const locAddress = overrideLocation?.address ?? (address.trim() || pinnedLocationLabel || typedSearch);
     const locLat = overrideLocation?.latitude !== undefined ? overrideLocation.latitude : latitude;
     const locLng = overrideLocation?.longitude !== undefined ? overrideLocation.longitude : longitude;
+    const hasConfirmedLoc =
+      overrideLocation?.confirmed ??
+      (locationConfirmed ||
+        Boolean(locAddress || locTown || locWard || locConstituency || (locLat !== null && locLng !== null)));
 
     setSubmitError(null);
     setGeneratingFullReport(true);
     try {
+      const inspectionPhotos = await prepareAiInspectionPhotos(activePhotos);
       const res = await fetch('/api/ai/generate-report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          photos: activePhotos.slice(0, 2),
+          photos: inspectionPhotos,
           location: {
             county: locCounty,
             constituency: locConstituency,
@@ -329,9 +355,12 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
             latitude: locLat ?? undefined,
             longitude: locLng ?? undefined
           },
+          locationConfirmed: hasConfirmedLoc,
+          categoryWasManuallySelected: categoryLockedByUser,
+          authorityOverrideId: selectedAuthorityId || undefined,
           existingTitle: title.trim(),
           existingDescription: description.trim(),
-          existingCategory: category,
+          existingCategory: categoryLockedByUser ? category : undefined,
           existingUrgency: urgency,
           reporterName: isAnonymous
             ? 'Anonymous Citizen'
@@ -347,8 +376,16 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
 
       if (data.category && categoriesList.includes(data.category as IssueCategory)) {
         setCategory(data.category as IssueCategory);
-        setSelectedAuthorityId('');
-        setRoadJurisdiction('auto');
+      }
+      if (!selectedAuthorityId) {
+        if (
+          data.roadJurisdiction &&
+          ['kenha', 'kura', 'kerra', 'county'].includes(data.roadJurisdiction)
+        ) {
+          setRoadJurisdiction(data.roadJurisdiction);
+        } else {
+          setRoadJurisdiction('auto');
+        }
       }
       if (data.urgency && ['Low', 'Medium', 'High', 'Critical'].includes(data.urgency)) {
         setUrgency(data.urgency as UrgencyLevel);
@@ -487,6 +524,9 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     setSubmitError(null);
     setGeneratingDescription(true);
     try {
+      const inspectionPhotos = await prepareAiInspectionPhotos(photos);
+      const effectiveTown = town.trim() || pinnedLocationLabel || locationSearchQuery.trim();
+      const effectiveAddress = address.trim() || pinnedLocationLabel || locationSearchQuery.trim();
       const res = await fetch('/api/ai/generate-description', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -496,14 +536,14 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
           category,
           urgency,
           location: {
-            county,
+            county: locationConfirmed || effectiveTown || effectiveAddress ? county : '',
             constituency: constituency.trim(),
             ward: ward.trim(),
-            town: town.trim() || pinnedLocationLabel,
-            address: address.trim() || pinnedLocationLabel
+            town: effectiveTown,
+            address: effectiveAddress
           },
           authorityName: activeAuthority.name,
-          photoBase64: photos[0],
+          photoBase64: inspectionPhotos[0],
           language
         })
       });
@@ -532,10 +572,14 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     if (analyzingAi) return;
     let workingTitle = title.trim();
     let workingDesc = description.trim();
+    const effectiveTown = town.trim() || pinnedLocationLabel || locationSearchQuery.trim();
+    const effectiveAddress = address.trim() || pinnedLocationLabel || locationSearchQuery.trim();
 
     setSubmitError(null);
     setAnalyzingAi(true);
     try {
+      const inspectionPhotos = await prepareAiInspectionPhotos(photos);
+
       // Auto-fill description (and title if empty) first if the user hasn't written one yet
       if (!workingDesc) {
         const descRes = await fetch('/api/ai/generate-description', {
@@ -547,14 +591,14 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
             category,
             urgency,
             location: {
-              county,
+              county: locationConfirmed || effectiveTown || effectiveAddress ? county : '',
               constituency: constituency.trim(),
               ward: ward.trim(),
-              town: town.trim() || pinnedLocationLabel,
-              address: address.trim() || pinnedLocationLabel
+              town: effectiveTown,
+              address: effectiveAddress
             },
             authorityName: activeAuthority.name,
-            photoBase64: photos[0],
+            photoBase64: inspectionPhotos[0],
             language
           })
         });
@@ -570,7 +614,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       }
 
       if (!workingTitle) {
-        workingTitle = `${category} issue in ${town.trim() || pinnedLocationLabel || county}`;
+        workingTitle = `${category} issue in ${effectiveTown || county}`;
         setTitle(workingTitle);
       }
 
@@ -582,7 +626,15 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
           category,
           title: workingTitle,
           description: workingDesc,
-          location: { county, constituency, ward, town, latitude: latitude ?? 0, longitude: longitude ?? 0 },
+          location: {
+            county,
+            constituency: constituency.trim(),
+            ward: ward.trim(),
+            town: effectiveTown,
+            address: effectiveAddress,
+            latitude: latitude ?? 0,
+            longitude: longitude ?? 0
+          },
           urgency,
           reporterName: isAnonymous
             ? 'Anonymous Citizen'
@@ -599,7 +651,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
           description: workingDesc,
           category,
           county,
-          photoBase64: photos[0]
+          photoBase64: inspectionPhotos[0]
         })
       })
         .then((r) => r.json())
@@ -685,12 +737,12 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
         county: county || 'Nairobi',
         constituency: constituency.trim(),
         ward: ward.trim(),
-        town: town.trim() || (pinnedLocationLabel || `${county} Region`),
-        address: address.trim() || pinnedLocationLabel
+        town: town.trim() || pinnedLocationLabel || locationSearchQuery.trim() || `${county} Region`,
+        address: address.trim() || pinnedLocationLabel || locationSearchQuery.trim()
       },
       reporter: reporterData,
-      complaintTextEn: complaintPreview?.en || `OFFICIAL CIVIC COMPLAINT\nLocation: ${town || county}\nCategory: ${category}\nDescription: ${trimmedDescription}`,
-      complaintTextSw: complaintPreview?.sw || `LALAMIKO RASMI LA URAIA\nMahali: ${town || county}\nAina: ${category}\nMaelezo: ${trimmedDescription}`,
+      complaintTextEn: complaintPreview?.en || `OFFICIAL CIVIC COMPLAINT\nTo: ${activeAuthority.name} (${activeAuthority.department})\nLocation: ${address.trim() || town.trim() || pinnedLocationLabel || locationSearchQuery.trim() || county}, ${county} County\nCategory: ${category}\nDescription: ${trimmedDescription}`,
+      complaintTextSw: complaintPreview?.sw || `LALAMIKO RASMI LA URAIA\nKwa: ${activeAuthority.name} (${activeAuthority.department})\nMahali: ${address.trim() || town.trim() || pinnedLocationLabel || locationSearchQuery.trim() || county}, Kaunti ya ${county}\nAina: ${category}\nMaelezo: ${trimmedDescription}`,
       aiAnalysis: aiAnalysisResult || {
         confidenceScore: 0.95,
         detectedIssue: trimmedTitle,
@@ -716,6 +768,8 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       setLocationSearchQuery('');
       setExifMetadataNote(null);
       setGpsStatusMessage(null);
+      setCategoryLockedByUser(false);
+      setLocationConfirmed(false);
       onClose();
     } catch (err: any) {
       const isUserAdmin = currentUser?.email?.toLowerCase() === 'stephenkariuki955@gmail.com';
@@ -933,6 +987,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                   value={locationSearchQuery}
                   onChange={(e) => {
                     setLocationSearchQuery(e.target.value);
+                    if (e.target.value.trim()) setLocationConfirmed(true);
                     setShowLocationDropdown(true);
                   }}
                   onFocus={() => setShowLocationDropdown(true)}
@@ -1042,7 +1097,10 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                 <label className="block text-xs font-medium text-slate-700 mb-1">County</label>
                 <select
                   value={county}
-                  onChange={(e) => setCounty(e.target.value)}
+                  onChange={(e) => {
+                    setCounty(e.target.value);
+                    setLocationConfirmed(true);
+                  }}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 >
                   {KENYA_COUNTIES.map(c => (
@@ -1056,7 +1114,10 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                 <input
                   type="text"
                   value={constituency}
-                  onChange={(e) => setConstituency(e.target.value)}
+                  onChange={(e) => {
+                    setConstituency(e.target.value);
+                    if (e.target.value.trim()) setLocationConfirmed(true);
+                  }}
                   placeholder="e.g. Westlands"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 />
@@ -1067,7 +1128,10 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                 <input
                   type="text"
                   value={town}
-                  onChange={(e) => setTown(e.target.value)}
+                  onChange={(e) => {
+                    setTown(e.target.value);
+                    if (e.target.value.trim()) setLocationConfirmed(true);
+                  }}
                   placeholder="e.g. Parklands"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 />
@@ -1094,6 +1158,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                     setLatitude(null);
                     setLongitude(null);
                     setGpsStatusMessage(null);
+                    setExifMetadataNote(null);
                   }}
                   className="text-[11px] text-slate-500 hover:text-red-600 hover:underline font-medium"
                 >

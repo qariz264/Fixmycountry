@@ -4,7 +4,7 @@ import fs from 'fs';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { INITIAL_AUTHORITIES, INITIAL_REPORTS, KENYA_COUNTIES } from '../data/initialData.js';
 import { KENYAN_LOCATION_SUGGESTIONS } from '../data/kenyanLocations.js';
-import { getAuthorityForCategory } from '../utils/authorityMatcher.js';
+import { getAuthorityForCategory, detectRoadAuthority } from '../utils/authorityMatcher.js';
 import { IssueReport, IssueCategory, UrgencyLevel, AuthorityInfo, AnalyticsStats } from '../types.js';
 import { computeAnalyticsStats } from '../utils/analytics.js';
 
@@ -1758,55 +1758,69 @@ apiApp.post('/api/location/reverse', async (req, res) => {
   const { nearest, distanceKm } = findNearestKenyanSuggestion(lat, lng);
 
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=17&addressdetails=1`;
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`;
     const response = await fetch(url, {
       headers: {
         'User-Agent': 'FixMyCountry-Kenya/1.0 (https://www.fixmycountry.co.ke)',
         'Accept-Language': 'en'
       },
-      signal: AbortSignal.timeout(3500)
+      signal: AbortSignal.timeout(4000)
     });
 
     if (response.ok) {
       const data: any = await response.json().catch(() => null);
       const addr = data?.address || {};
-      const resolvedCounty =
+      const countryCode = typeof addr.country_code === 'string' ? addr.country_code.toLowerCase() : 'ke';
+
+      const roadOrLandmark = [addr.road, addr.pedestrian, addr.footway, addr.amenity, addr.building, addr.shop]
+        .find((v) => typeof v === 'string' && v.trim())
+        ?.trim() || '';
+      const suburbOrWard = [addr.neighbourhood, addr.suburb, addr.quarter, addr.city_district, addr.village, addr.town, addr.city]
+        .find((v) => typeof v === 'string' && v.trim())
+        ?.trim() || '';
+
+      let resolvedCounty =
         normalizeKenyaCounty(addr.county) ||
         normalizeKenyaCounty(addr.state) ||
         normalizeKenyaCounty(addr.city) ||
         normalizeKenyaCounty(addr.state_district) ||
-        nearest.county;
+        (typeof data?.display_name === 'string' ? normalizeKenyaCounty(data.display_name) : null);
 
-      const roadOrLandmark = [addr.road, addr.amenity, addr.building, addr.neighbourhood]
-        .find((v) => typeof v === 'string' && v.trim())
-        ?.trim() || '';
-      const suburbOrWard = [addr.suburb, addr.quarter, addr.city_district, addr.village, addr.town, addr.city]
-        .find((v) => typeof v === 'string' && v.trim())
-        ?.trim() || '';
+      if (!resolvedCounty) {
+        resolvedCounty = countryCode === 'ke' || distanceKm <= 150 ? nearest.county : 'Nairobi';
+      }
+
       const constituency =
-        [addr.municipality, addr.state_district, addr.county]
+        [addr.county_division, addr.municipality, addr.state_district]
           .map((v) => (typeof v === 'string' ? v.replace(/\bcounty\b/gi, '').trim() : ''))
-          .find((v) => v && v.toLowerCase() !== resolvedCounty.toLowerCase()) ||
-        (distanceKm <= 25 ? nearest.constituency : '');
+          .find((v) => v && v.toLowerCase() !== resolvedCounty!.toLowerCase()) ||
+        (distanceKm <= 8 ? nearest.constituency : '');
 
-      const town = suburbOrWard || roadOrLandmark || (distanceKm <= 25 ? nearest.town : `${resolvedCounty} Town`);
+      const town =
+        suburbOrWard ||
+        roadOrLandmark ||
+        (distanceKm <= 8 ? nearest.town : `${resolvedCounty}`);
+
       const fullAddress =
         [roadOrLandmark, suburbOrWard].filter(Boolean).join(', ') ||
         (typeof data?.display_name === 'string'
           ? data.display_name.split(',').slice(0, 3).map((s: string) => s.trim()).join(', ')
           : '') ||
         `${town}, ${resolvedCounty}`;
-      const label = [roadOrLandmark || town, resolvedCounty].filter(Boolean).join(', ');
+
+      const labelParts = [roadOrLandmark, suburbOrWard, resolvedCounty].filter(Boolean);
+      const dedupLabel = Array.from(new Set(labelParts)).slice(0, 3).join(', ');
 
       return res.json({
         latitude: Number(lat.toFixed(6)),
         longitude: Number(lng.toFixed(6)),
         county: resolvedCounty,
         constituency,
-        ward: suburbOrWard || (distanceKm <= 15 ? nearest.ward : ''),
+        ward: suburbOrWard || (distanceKm <= 5 ? nearest.ward : ''),
         town,
         address: fullAddress,
-        label: label || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        label: dedupLabel || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        inKenya: countryCode === 'ke',
         source: 'nominatim'
       });
     }
@@ -1818,11 +1832,11 @@ apiApp.post('/api/location/reverse', async (req, res) => {
     latitude: Number(lat.toFixed(6)),
     longitude: Number(lng.toFixed(6)),
     county: nearest.county,
-    constituency: nearest.constituency,
-    ward: nearest.ward,
-    town: nearest.town,
-    address: distanceKm <= 12 ? nearest.address : `${nearest.town} (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-    label: distanceKm <= 12 ? nearest.label : `Near ${nearest.town}, ${nearest.county}`,
+    constituency: distanceKm <= 8 ? nearest.constituency : '',
+    ward: distanceKm <= 5 ? nearest.ward : '',
+    town: distanceKm <= 15 ? nearest.town : nearest.county,
+    address: distanceKm <= 6 ? nearest.address : `${nearest.town} (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
+    label: distanceKm <= 6 ? nearest.label : `Near ${nearest.town}, ${nearest.county} (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
     distanceKm,
     source: 'nearest-kenya'
   });
@@ -1886,26 +1900,144 @@ function buildFallbackDetailedDescription(input: {
   const cat = (input.category || 'Public Infrastructure').trim();
   const titleText = (input.title || '').trim();
   const notes = (input.description || '').trim();
-  const county = input.location?.county || 'Nairobi';
-  const town = input.location?.town || input.location?.address || `${county} County`;
-  const areaParts = [input.location?.town, input.location?.ward, input.location?.constituency, `${county} County`]
+  const county = (input.location?.county || '').trim();
+  const specificPlace = [
+    input.location?.address,
+    input.location?.town,
+    input.location?.ward,
+    input.location?.constituency
+  ]
     .map((x) => (x || '').trim())
     .filter(Boolean);
-  const place = Array.from(new Set(areaParts)).join(', ');
+  const placeParts = Array.from(
+    new Set([...specificPlace, ...(county ? [`${county} County`] : [])])
+  );
+  const place = placeParts.join(', ') || 'the reported site';
+  const shortPlace = specificPlace[0] || (county ? `${county} County` : 'reported area');
   const urgency = input.urgency || 'High';
   const authority = input.authorityName || 'the responsible authority';
 
   if (isSw) {
-    const suggestedTitle = titleText || `Tatizo la ${cat} katika eneo la ${town}`;
-    const noteSentence = notes ? ` Maelezo ya awali: ${notes}.` : '';
-    const generated = `Kuna tatizo kubwa la ${cat.toLowerCase()} lililoripotiwa katika ${place} (${suggestedTitle}).${noteSentence} Hali hii inaathiri usalama wa wananchi, usafiri, na huduma za kila siku kwa wakazi na watumiaji wa eneo hili. Kutokana na kiwango cha dharura (${urgency}), tunaiomba ${authority} kufanya ukaguzi wa haraka na kuchukua hatua za matengenezo mara moja.`;
+    const suggestedTitle = titleText || `Tatizo la ${cat} — ${shortPlace}`;
+    const noteSentence = notes ? ` Maelezo ya mwananchi: ${notes}.` : '';
+    const generated = `Ripoti ya ${cat.toLowerCase()} imewasilishwa kutoka ${place} (${suggestedTitle}).${noteSentence} Hali hii inaathiri usalama wa wananchi na utoaji wa huduma za umma katika eneo hilo. Kutokana na kiwango cha dharura (${urgency}), tunaiomba ${authority} kufanya ukaguzi wa haraka katika eneo husika na kuchukua hatua stahiki.`;
     return { description: generated, suggestedTitle };
   }
 
-  const suggestedTitle = titleText || `${cat} issue reported in ${town}`;
-  const noteSentence = notes ? ` Additional site observations: ${notes.replace(/\.+$/, '')}.` : '';
-  const generated = `A ${urgency.toLowerCase()}-priority ${cat.toLowerCase()} issue (${suggestedTitle}) has been reported in ${place}.${noteSentence} The situation poses ongoing safety, mobility, and public service disruption risks for residents, pedestrians, and daily commuters in the area. Prompt inspection and corrective remediation by ${authority} is requested to restore safe conditions.`;
+  const suggestedTitle = titleText || `${cat} reported at ${shortPlace}`;
+  const noteSentence = notes ? ` Reported details: ${notes.replace(/\.+$/, '')}.` : '';
+  const generated = `A ${urgency.toLowerCase()}-priority ${cat.toLowerCase()} case has been reported at ${place}.${noteSentence} This issue affects public safety and essential service delivery at the exact site, and prompt inspection and remediation by ${authority} is requested.`;
   return { description: generated, suggestedTitle };
+}
+
+function getDefaultActionsForDirectory(category: string, authName: string): { en: string[]; sw: string[] } {
+  const cat = category.toLowerCase();
+  if (cat.includes('water')) {
+    return {
+      en: [
+        `Dispatch a ${authName} technical plumbing crew to isolate the affected line and seal the leak.`,
+        'Restore clean water pressure and repair the excavated surface after testing.'
+      ],
+      sw: [
+        `Kutuma timu ya mafundi wa ${authName} kufunga bomba lililoathiriwa na kuziba uvujaji.`,
+        'Kurejesha usambazaji wa maji safi na kukarabati eneo lililochimbwa.'
+      ]
+    };
+  }
+  if (cat.includes('sewage')) {
+    return {
+      en: [
+        `Deploy a ${authName} exhauster/sanitation team to unblock the overflowing sewer line.`,
+        'Disinfect the affected area and secure damaged manhole/drain covers.'
+      ],
+      sw: [
+        `Kutuma kikosi cha usafi wa majitaka cha ${authName} kuzibua mfereji unaofurika.`,
+        'Kusafisha eneo lililoathiriwa na kufunika mashimo ya majitaka.'
+      ]
+    };
+  }
+  if (cat.includes('electric') || cat.includes('streetlight')) {
+    return {
+      en: [
+        `Dispatch an emergency ${authName} electrical team to inspect and isolate hazardous lines or faulty poles.`,
+        'Restore safe power supply / streetlighting and certify electrical safety on site.'
+      ],
+      sw: [
+        `Kutuma kikosi cha dharura cha ${authName} kukagua na kudhibiti nyaya au nguzo zenye hitilafu.`,
+        'Kurejesha umeme au taa za barabarani kwa usalama.'
+      ]
+    };
+  }
+  if (cat.includes('garbage') || cat.includes('dumping') || cat.includes('environment')) {
+    return {
+      en: [
+        `Deploy ${authName} waste clearance and environmental enforcement officers to clear the site.`,
+        'Issue compliance notices against unlawful dumping and establish regular collection.'
+      ],
+      sw: [
+        `Kutuma maafisa wa usafi na mazingira wa ${authName} kusafisha taka katika eneo husika.`,
+        'Kuchukua hatua za kisheria dhidi ya utupaji haramu na kuweka ratiba ya uzoaji taka.'
+      ]
+    };
+  }
+  if (cat.includes('hospital')) {
+    return {
+      en: [
+        `Conduct an immediate ${authName} inspection of the reported health facility operations and supply gaps.`,
+        'Restore essential medical services, staffing, or equipment urgently.'
+      ],
+      sw: [
+        `Kufanya ukaguzi wa haraka kupitia ${authName} kuhusu huduma na mahitaji katika kituo hiki cha afya.`,
+        'Kurejesha huduma muhimu za matibabu na vifaa mara moja.'
+      ]
+    };
+  }
+  if (cat.includes('school')) {
+    return {
+      en: [
+        `Dispatch ${authName} quality assurance and infrastructure officers to assess the school site.`,
+        'Approve urgent safety repairs and safeguard uninterrupted learning for students.'
+      ],
+      sw: [
+        `Kutuma wakaguzi wa ${authName} kutathmini hali ya miundombinu shuleni.`,
+        'Kufanya matengenezo ya dharura ili kuhakikisha usalama wa wanafunzi.'
+      ]
+    };
+  }
+  if (cat.includes('corruption') || cat.includes('bribery') || cat.includes('procurement') || cat.includes('land')) {
+    return {
+      en: [
+        `Open an official ${authName} investigation file into the reported misconduct or encroachment.`,
+        'Preserve documentary records and protect whistleblower confidentiality throughout enforcement.'
+      ],
+      sw: [
+        `Kufungua faili rasmi ya uchunguzi kupitia ${authName} kuhusu kisa kilichoripotiwa.`,
+        'Kulinda nyaraka za ushahidi na usiri wa mtoa taarifa.'
+      ]
+    };
+  }
+  if (cat.includes('police') || cat.includes('safety') || cat.includes('gbv') || cat.includes('child') || cat.includes('domestic') || cat.includes('trafficking')) {
+    return {
+      en: [
+        `Initiate urgent ${authName} rapid response, protective intervention, and case registration.`,
+        'Assign a dedicated investigating officer and provide an official case update.'
+      ],
+      sw: [
+        `Kuanzisha hatua ya haraka ya ulinzi na usajili wa kesi kupitia ${authName}.`,
+        'Kumteua afisa wa uchunguzi na kutoa taarifa rasmi ya ufuatiliaji.'
+      ]
+    };
+  }
+  return {
+    en: [
+      `Dispatch a ${authName} technical inspection team to assess the reported site within 48 hours.`,
+      'Execute durable remediation and update the public tracking record.'
+    ],
+    sw: [
+      `Kutuma timu ya ukaguzi ya ${authName} kutathmini eneo husika ndani ya saa 48.`,
+      'Kutekeleza matengenezo ya kudumu na kusasisha hali ya ripoti hii.'
+    ]
+  };
 }
 
 function buildFallbackComplaintLetters(input: {
@@ -1914,20 +2046,54 @@ function buildFallbackComplaintLetters(input: {
   title?: string;
   description?: string;
   urgency?: string;
-  location?: { county?: string; constituency?: string; ward?: string; town?: string };
+  location?: {
+    county?: string;
+    constituency?: string;
+    ward?: string;
+    town?: string;
+    address?: string;
+    latitude?: number;
+    longitude?: number;
+  };
   reporterName?: string;
   targetAuthName: string;
   targetAuthDept: string;
+  targetAuthEmail?: string;
+  targetAuthPhone?: string;
+  actionsEn?: string[];
+  actionsSw?: string[];
 }) {
   const today = new Date().toLocaleDateString('en-KE', { year: 'numeric', month: 'short', day: 'numeric' });
-  const locText = [input.location?.town, input.location?.ward, input.location?.constituency, input.location?.county]
-    .filter(Boolean)
-    .join(', ') || 'Kenya';
+  const locSegments = Array.from(
+    new Set(
+      [
+        input.location?.address,
+        input.location?.town,
+        input.location?.ward,
+        input.location?.constituency,
+        input.location?.county ? `${input.location.county} County` : ''
+      ]
+        .map((s) => (s || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const locText = locSegments.join(', ') || 'Kenya';
+  const hasGps =
+    Number.isFinite(Number(input.location?.latitude)) &&
+    Number.isFinite(Number(input.location?.longitude)) &&
+    (Math.abs(Number(input.location?.latitude)) > 0.001 || Math.abs(Number(input.location?.longitude)) > 0.001);
+  const gpsNote = hasGps
+    ? ` (GPS: ${Number(input.location?.latitude).toFixed(5)}, ${Number(input.location?.longitude).toFixed(5)})`
+    : '';
   const reporter = input.reporterName || 'Concerned Citizen';
+  const defaultActions = getDefaultActionsForDirectory(input.category || 'Other', input.targetAuthName);
+  const actionsEn = input.actionsEn && input.actionsEn.length >= 2 ? input.actionsEn.slice(0, 2) : defaultActions.en;
+  const actionsSw = input.actionsSw && input.actionsSw.length >= 2 ? input.actionsSw.slice(0, 2) : defaultActions.sw;
+  const authContact = [input.targetAuthEmail, input.targetAuthPhone].filter(Boolean).join(' | ');
 
   return {
-    complaintTextEn: `OFFICIAL CIVIC COMPLAINT\nRef: ${input.ref} | Date: ${today}\nTo: The Director / Head of Operations,\n${input.targetAuthName} (${input.targetAuthDept})\n\nSubject: Urgent Action Required — ${input.title || input.category || 'Infrastructure Issue'} (${input.urgency || 'High'} Priority)\nLocation: ${locText}\n\nDear Sir/Madam,\nI am writing to formally report a ${String(input.category || 'public service').toLowerCase()} concern at ${locText}. ${input.description || ''}\n\nRequested Actions:\n1. Dispatch a technical inspection team to assess the site within 48 hours.\n2. Carry out permanent remediation and update the public tracking record.\n\nYours faithfully,\n${reporter}`,
-    complaintTextSw: `LALAMIKO RASMI LA URAIA\nKumb: ${input.ref} | Tarehe: ${today}\nKwa: Mkurugenzi / Msimamizi Mkuu,\n${input.targetAuthName} (${input.targetAuthDept})\n\nYah: Hatua ya Haraka Inahitajika — ${input.title || input.category || 'Tatizo la Miundombinu'} (Dharura: ${input.urgency || 'High'})\nMahali: ${locText}\n\nNdugu Mkurugenzi,\nNinaandika kuripoti rasmi tatizo la ${String(input.category || 'miundombinu').toLowerCase()} katika eneo la ${locText}. ${input.description || ''}\n\nHatua Zinazoombwa:\n1. Kutuma timu ya ukaguzi kufanya tathmini katika eneo husika ndani ya saa 48.\n2. Kutekeleza matengenezo ya kudumu na kusasisha hali ya ripoti hii.\n\nWako mwaminifu,\n${reporter}`
+    complaintTextEn: `OFFICIAL CIVIC COMPLAINT\nRef: ${input.ref} | Date: ${today}\nTo: The Director / Head of Operations,\n${input.targetAuthName}\nDepartment: ${input.targetAuthDept}${authContact ? `\nDirectory Contact: ${authContact}` : ''}\n\nSubject: Urgent Action Required — ${input.title || input.category || 'Civic Issue'} (${input.urgency || 'High'} Priority)\nExact Location: ${locText}${gpsNote}\nCategory: ${input.category || 'Public Service'}\n\nDear Sir/Madam,\nI am writing to formally report a verified ${String(input.category || 'public service').toLowerCase()} issue located specifically at ${locText}${gpsNote}. ${input.description || ''}\n\nRequested Actions (${input.targetAuthName}):\n1. ${actionsEn[0]}\n2. ${actionsEn[1]}\n\nYours faithfully,\n${reporter}`,
+    complaintTextSw: `LALAMIKO RASMI LA URAIA\nKumb: ${input.ref} | Tarehe: ${today}\nKwa: Mkurugenzi / Msimamizi Mkuu,\n${input.targetAuthName}\nIdara: ${input.targetAuthDept}${authContact ? `\nMawasiliano: ${authContact}` : ''}\n\nYah: Hatua ya Haraka Inahitajika — ${input.title || input.category || 'Tatizo la Huduma za Umma'} (Dharura: ${input.urgency || 'High'})\nMahali Halisi: ${locText}${gpsNote}\nAina ya Kesi: ${input.category || 'Huduma za Umma'}\n\nNdugu Mkurugenzi,\nNinaandika kuripoti rasmi tatizo la ${String(input.category || 'huduma za umma').toLowerCase()} lililoko katika ${locText}${gpsNote}. ${input.description || ''}\n\nHatua Zinazoombwa (${input.targetAuthName}):\n1. ${actionsSw[0]}\n2. ${actionsSw[1]}\n\nWako mwaminifu,\n${reporter}`
   };
 }
 
@@ -1936,6 +2102,9 @@ apiApp.post('/api/ai/generate-report', async (req, res) => {
     photos,
     photoBase64,
     location,
+    locationConfirmed,
+    categoryWasManuallySelected,
+    authorityOverrideId,
     existingTitle,
     existingDescription,
     existingCategory,
@@ -1954,6 +2123,16 @@ apiApp.post('/api/ai/generate-report', async (req, res) => {
     latitude: Number.isFinite(Number(location?.latitude)) ? Number(location.latitude) : undefined,
     longitude: Number.isFinite(Number(location?.longitude)) ? Number(location.longitude) : undefined
   };
+
+  const hasValidGps =
+    safeLocation.latitude !== undefined &&
+    safeLocation.longitude !== undefined &&
+    (Math.abs(safeLocation.latitude) > 0.001 || Math.abs(safeLocation.longitude) > 0.001);
+
+  const hasSpecificPlace = Boolean(
+    safeLocation.address || safeLocation.town || safeLocation.ward || safeLocation.constituency || hasValidGps
+  );
+  const isLocationVerified = Boolean(locationConfirmed || hasSpecificPlace);
 
   const rawPhotos: string[] = Array.isArray(photos)
     ? photos.filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0)
@@ -1977,51 +2156,103 @@ apiApp.post('/api/ai/generate-report', async (req, res) => {
     }
   }
 
-  const fallbackCat = normalizeCategoryValue(existingCategory, 'Pothole');
-  const fallbackUrg = normalizeUrgencyValue(existingUrgency, 'Medium');
-  const locText =
-    [safeLocation.address, safeLocation.town, safeLocation.ward, safeLocation.constituency, `${safeLocation.county} County`]
-      .filter(Boolean)
-      .join(', ') || 'Kenya';
-  const fallbackAuth = getAuthorityForCategory(fallbackCat, safeLocation.county, {
-    locationText: locText,
-    town: safeLocation.town,
-    address: safeLocation.address,
-    ward: safeLocation.ward
-  });
-  const fallbackDescObj = buildFallbackDetailedDescription({
-    title: existingTitle,
-    description: existingDescription,
-    category: fallbackCat,
-    urgency: fallbackUrg,
-    location: safeLocation,
-    authorityName: fallbackAuth.name,
-    language
-  });
-  const ref = `FMC-${new Date().getFullYear()}-KE-${Math.floor(1000 + Math.random() * 9000)}`;
-  const fallbackLetters = buildFallbackComplaintLetters({
-    ref,
-    category: fallbackCat,
-    title: fallbackDescObj.suggestedTitle,
-    description: fallbackDescObj.description,
-    urgency: fallbackUrg,
-    location: safeLocation,
-    reporterName,
-    targetAuthName: fallbackAuth.name,
-    targetAuthDept: fallbackAuth.department
-  });
+  const trimmedTitle = typeof existingTitle === 'string' ? existingTitle.trim() : '';
+  const trimmedDesc = typeof existingDescription === 'string' ? existingDescription.trim() : '';
 
-  const buildFallbackResult = () => ({
-    title: fallbackDescObj.suggestedTitle,
-    category: fallbackCat,
-    urgency: fallbackUrg,
-    description: fallbackDescObj.description,
-    detectedLocationHint: safeLocation.address || safeLocation.town || '',
-    detectedObjects: [fallbackCat, safeLocation.county],
-    summary: `Civic report drafted for ${fallbackCat.toLowerCase()} in ${safeLocation.town || safeLocation.county}.`,
-    complaintTextEn: fallbackLetters.complaintTextEn,
-    complaintTextSw: fallbackLetters.complaintTextSw
-  });
+  if (imageInlineParts.length === 0 && !trimmedTitle && !trimmedDesc && !hasSpecificPlace) {
+    return res.status(400).json({
+      error: isSw
+        ? 'Tafadhali pakia picha, weka eneo halisi, au andika maelezo mafupi kabla ya kutengeneza ripoti.'
+        : 'Please upload a photo, set an exact location, or enter brief case notes before generating a report.'
+    });
+  }
+
+  const locSegments = Array.from(
+    new Set(
+      [
+        safeLocation.address,
+        safeLocation.town,
+        safeLocation.ward,
+        safeLocation.constituency,
+        isLocationVerified ? `${safeLocation.county} County` : ''
+      ].filter(Boolean)
+    )
+  );
+  const exactLocationText = locSegments.join(', ') || (isLocationVerified ? `${safeLocation.county} County` : 'Location pending confirmation');
+
+  const manualCategory = categoryWasManuallySelected
+    ? normalizeCategoryValue(existingCategory, 'Other')
+    : null;
+  const fallbackCat = manualCategory || normalizeCategoryValue(existingCategory, 'Other');
+  const fallbackUrg = normalizeUrgencyValue(existingUrgency, 'Medium');
+
+  const resolveAuthorityAndJurisdiction = (cat: IssueCategory, t: string, d: string) => {
+    if (authorityOverrideId) {
+      const override = authoritiesStore.find((a) => a.id === authorityOverrideId);
+      if (override) {
+        return { matchedAuth: override, roadJurisdiction: undefined as string | undefined };
+      }
+    }
+    const matchedAuth = getAuthorityForCategory(cat, safeLocation.county, {
+      locationText: exactLocationText,
+      title: t,
+      description: d,
+      town: safeLocation.town,
+      address: safeLocation.address,
+      ward: safeLocation.ward,
+      constituency: safeLocation.constituency
+    });
+    const roadJurisdiction =
+      cat === 'Roads' || cat === 'Pothole' || cat === 'Broken Traffic Lights'
+        ? detectRoadAuthority(`${exactLocationText} ${t} ${d}`, safeLocation.county).jurisdiction
+        : undefined;
+    return { matchedAuth, roadJurisdiction };
+  };
+
+  const ref = `FMC-${new Date().getFullYear()}-KE-${Math.floor(1000 + Math.random() * 9000)}`;
+
+  const buildFallbackResult = () => {
+    const { matchedAuth, roadJurisdiction } = resolveAuthorityAndJurisdiction(
+      fallbackCat,
+      trimmedTitle,
+      trimmedDesc
+    );
+    const descObj = buildFallbackDetailedDescription({
+      title: trimmedTitle,
+      description: trimmedDesc,
+      category: fallbackCat,
+      urgency: fallbackUrg,
+      location: isLocationVerified ? safeLocation : { county: safeLocation.county },
+      authorityName: matchedAuth.name,
+      language
+    });
+    const letters = buildFallbackComplaintLetters({
+      ref,
+      category: fallbackCat,
+      title: descObj.suggestedTitle,
+      description: descObj.description,
+      urgency: fallbackUrg,
+      location: isLocationVerified ? safeLocation : { county: safeLocation.county },
+      reporterName,
+      targetAuthName: matchedAuth.name,
+      targetAuthDept: matchedAuth.department,
+      targetAuthEmail: matchedAuth.email,
+      targetAuthPhone: matchedAuth.phone
+    });
+    return {
+      title: descObj.suggestedTitle,
+      category: fallbackCat,
+      urgency: fallbackUrg,
+      description: descObj.description,
+      detectedLocationHint: safeLocation.address || safeLocation.town || '',
+      detectedObjects: [fallbackCat],
+      summary: `Routed ${fallbackCat} report to ${matchedAuth.name}.`,
+      complaintTextEn: letters.complaintTextEn,
+      complaintTextSw: letters.complaintTextSw,
+      matchedAuthority: matchedAuth,
+      roadJurisdiction
+    };
+  };
 
   const ai = getAiClient();
   if (!ai) {
@@ -2029,42 +2260,48 @@ apiApp.post('/api/ai/generate-report', async (req, res) => {
   }
 
   try {
-    const gpsLine =
-      safeLocation.latitude !== undefined &&
-      safeLocation.longitude !== undefined &&
-      (Math.abs(safeLocation.latitude) > 0.001 || Math.abs(safeLocation.longitude) > 0.001)
-        ? `${safeLocation.latitude}, ${safeLocation.longitude}`
-        : 'Not set';
+    const gpsLine = hasValidGps
+      ? `${safeLocation.latitude}, ${safeLocation.longitude}`
+      : 'Not set';
 
     const targetLang = isSw ? 'Kiswahili (Swahili)' : 'English';
-    const prompt = `You are the AI Field Report Inspector for FixMyCountry Kenya.
-Inspect the attached citizen evidence photo(s) (if provided) and the location context below to draft a complete, accurate public infrastructure / civic report.
+    const locationBlock = isLocationVerified
+      ? `- Confirmed Address / Street / Landmark: ${safeLocation.address || 'Not specified'}
+- Town / Estate: ${safeLocation.town || 'Not specified'}
+- Ward: ${safeLocation.ward || 'Not specified'}
+- Constituency: ${safeLocation.constituency || 'Not specified'}
+- County: ${safeLocation.county}
+- GPS Coordinates: ${gpsLine}`
+      : `- Location Status: NOT YET SPECIFIED BY CITIZEN (only unconfirmed default county "${safeLocation.county}"). DO NOT invent or guess any street, ward, highway, or town name.`;
+
+    const prompt = `You are the strictly factual AI Field Report Inspector for FixMyCountry Kenya.
+CRITICAL ACCURACY RULES:
+1. Analyze ONLY what is genuinely visible in the attached photo(s) and explicitly stated in the citizen notes/location below.
+2. NEVER hallucinate or fabricate street names, landmarks, road numbers, casualties, or defects that are not visible in the photo or provided in Location Context.
+3. Choose the single most accurate category from Allowed Categories based strictly on the image and notes. Do NOT default to "Pothole" unless road pavement damage/potholes are actually visible or reported.
+4. When Location Context has a confirmed street/town/ward/county, cite that EXACT location cleanly in the title and description. If location is not yet specified, describe only the visible scene without naming a place.
 
 Location Context:
-- County: ${safeLocation.county}
-- Constituency: ${safeLocation.constituency || 'Unspecified'}
-- Ward: ${safeLocation.ward || 'Unspecified'}
-- Town / Street / Address: ${safeLocation.town || safeLocation.address || 'Unspecified'}
-- GPS Coordinates: ${gpsLine}
+${locationBlock}
 
-Optional Citizen Draft Context:
-- Existing Title: ${existingTitle || '(None)'}
-- Existing Notes: ${existingDescription || '(None)'}
-- Selected Category Hint: ${existingCategory || '(Auto-detect from photo)'}
+Citizen Inputs:
+- User-Selected Category: ${manualCategory || '(Not selected — determine strictly from photo & notes)'}
+- Existing Title: ${trimmedTitle || '(None)'}
+- Existing Notes: ${trimmedDesc || '(None)'}
 
-Allowed Categories (choose the single best match):
+Allowed Categories (choose ONE exact value):
 ${VALID_ISSUE_CATEGORIES.join(', ')}
 
-Return strict JSON with:
-1. "category": One exact category from Allowed Categories above (infer accurately from the photo if present).
-2. "urgency": "Low", "Medium", "High", or "Critical" based on visible hazard/severity.
-3. "title": Concise 5-11 word title in ${targetLang} naming the specific defect and location/road if known.
-4. "description": Detailed 3-5 sentence citizen report in ${targetLang} describing exactly what is seen in the image (road damage, burst pipe, blocked drain, illegal dumping, broken pole/light, etc.), the location (${locText}), safety/service disruption impact, and urgency for repair. No fake names or placeholders.
-5. "detectedLocationHint": Short visual location clue visible in the image (e.g. "Tarmac two-lane road near commercial shops") or "" if unclear.
-6. "detectedObjects": Array of 2-4 concise objects/defects visible in the image or context.
-7. "summary": 1-2 sentence technical civic impact assessment in English.
-8. "complaintTextEn": Concise official English complaint letter (90-120 words) citing Ref ${ref}, location ${locText}, issue summary, and 2 action requests.
-9. "complaintTextSw": Concise Kiswahili equivalent (90-120 words) citing Kumb ${ref}.`;
+Return strict JSON:
+1. "category": Exact value from Allowed Categories matching the actual evidence.
+2. "urgency": "Low", "Medium", "High", or "Critical" proportional to the real hazard.
+3. "title": Clear 5-11 word factual title in ${targetLang} citing the exact reported defect (and exact location if confirmed).
+4. "description": Accurate 3-4 sentence factual report in ${targetLang} describing ONLY what is visible in the photo and stated in notes, exact confirmed location, practical public impact, and urgency for action.
+5. "detectedLocationHint": Short visual clue from image (e.g. "Unpaved murram access road", "Flooded tarmac junction", or "" if unclear).
+6. "detectedObjects": 2-4 factual visible elements from the photo.
+7. "summary": 1-2 sentence factual technical assessment in English.
+8. "requestedActionsEn": Array of 2 concise, concrete statutory actions in English tailored to THIS specific defect (e.g. clearing waste / sealing burst water pipe / repairing broken transformer / patching tarmac).
+9. "requestedActionsSw": Array of 2 Kiswahili translations of those exact actions.`;
 
     const parts: any[] = [...imageInlineParts, { text: prompt }];
 
@@ -2074,8 +2311,8 @@ Return strict JSON with:
         contents: { parts },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          temperature: 0.25,
-          maxOutputTokens: 1200,
+          temperature: 0.15,
+          maxOutputTokens: 900,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2087,14 +2324,14 @@ Return strict JSON with:
               detectedLocationHint: { type: Type.STRING },
               detectedObjects: { type: Type.ARRAY, items: { type: Type.STRING } },
               summary: { type: Type.STRING },
-              complaintTextEn: { type: Type.STRING },
-              complaintTextSw: { type: Type.STRING }
+              requestedActionsEn: { type: Type.ARRAY, items: { type: Type.STRING } },
+              requestedActionsSw: { type: Type.ARRAY, items: { type: Type.STRING } }
             },
-            required: ['category', 'urgency', 'title', 'description', 'summary', 'complaintTextEn', 'complaintTextSw']
+            required: ['category', 'urgency', 'title', 'description', 'summary', 'requestedActionsEn', 'requestedActionsSw']
           }
         }
       }),
-      8000,
+      8500,
       'generate-report'
     );
 
@@ -2102,31 +2339,42 @@ Return strict JSON with:
     const resolvedCategory = normalizeCategoryValue(parsed.category, fallbackCat);
     const resolvedUrgency = normalizeUrgencyValue(parsed.urgency, fallbackUrg);
     const resolvedTitle =
-      typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : fallbackDescObj.suggestedTitle;
+      typeof parsed.title === 'string' && parsed.title.trim()
+        ? parsed.title.trim()
+        : trimmedTitle || `${resolvedCategory} — ${isLocationVerified ? (safeLocation.town || safeLocation.address || safeLocation.county) : 'Reported Case'}`;
     const resolvedDescription =
       typeof parsed.description === 'string' && parsed.description.trim()
         ? parsed.description.trim()
-        : fallbackDescObj.description;
+        : trimmedDesc || `Verified ${resolvedCategory.toLowerCase()} issue reported at ${exactLocationText}.`;
 
-    const matchedAuth = getAuthorityForCategory(resolvedCategory, safeLocation.county, {
-      locationText: locText,
-      title: resolvedTitle,
-      description: resolvedDescription,
-      town: safeLocation.town,
-      address: safeLocation.address,
-      ward: safeLocation.ward
-    });
+    // Resolve the EXACT statutory directory AFTER knowing the verified category, title, description, and location
+    const { matchedAuth, roadJurisdiction } = resolveAuthorityAndJurisdiction(
+      resolvedCategory,
+      resolvedTitle,
+      resolvedDescription
+    );
 
-    const authLetters = buildFallbackComplaintLetters({
+    const actionsEn = Array.isArray(parsed.requestedActionsEn)
+      ? parsed.requestedActionsEn.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+      : undefined;
+    const actionsSw = Array.isArray(parsed.requestedActionsSw)
+      ? parsed.requestedActionsSw.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+      : undefined;
+
+    const tailoredLetters = buildFallbackComplaintLetters({
       ref,
       category: resolvedCategory,
       title: resolvedTitle,
       description: resolvedDescription,
       urgency: resolvedUrgency,
-      location: safeLocation,
+      location: isLocationVerified ? safeLocation : { county: safeLocation.county },
       reporterName,
       targetAuthName: matchedAuth.name,
-      targetAuthDept: matchedAuth.department
+      targetAuthDept: matchedAuth.department,
+      targetAuthEmail: matchedAuth.email,
+      targetAuthPhone: matchedAuth.phone,
+      actionsEn,
+      actionsSw
     });
 
     return res.json({
@@ -2143,15 +2391,11 @@ Return strict JSON with:
       summary:
         typeof parsed.summary === 'string' && parsed.summary.trim()
           ? parsed.summary.trim()
-          : `Assessed ${resolvedCategory.toLowerCase()} report for ${matchedAuth.name}.`,
-      complaintTextEn:
-        typeof parsed.complaintTextEn === 'string' && parsed.complaintTextEn.trim()
-          ? parsed.complaintTextEn.trim()
-          : authLetters.complaintTextEn,
-      complaintTextSw:
-        typeof parsed.complaintTextSw === 'string' && parsed.complaintTextSw.trim()
-          ? parsed.complaintTextSw.trim()
-          : authLetters.complaintTextSw
+          : `Assessed ${resolvedCategory.toLowerCase()} report routed to ${matchedAuth.name}.`,
+      complaintTextEn: tailoredLetters.complaintTextEn,
+      complaintTextSw: tailoredLetters.complaintTextSw,
+      matchedAuthority: matchedAuth,
+      roadJurisdiction
     });
   } catch (err) {
     console.error('Gemini generate-report error:', err);
@@ -2189,21 +2433,29 @@ apiApp.post('/api/ai/generate-description', async (req, res) => {
   try {
     const isSw = language === 'sw';
     const targetLang = isSw ? 'Kiswahili (Swahili)' : 'English';
-    const locParts = [location?.town, location?.address, location?.ward, location?.constituency, location?.county]
-      .filter((x: unknown) => typeof x === 'string' && x.trim())
-      .join(', ');
+    const locParts = Array.from(
+      new Set(
+        [location?.address, location?.town, location?.ward, location?.constituency, location?.county ? `${location.county} County` : '']
+          .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+          .map((x) => x.trim())
+      )
+    ).join(', ');
 
-    const prompt = `You are helping a Kenyan citizen write a clear, detailed civic issue description for FixMyCountry.
+    const prompt = `You are helping a Kenyan citizen write a strictly factual, detailed civic issue description for FixMyCountry.
 Case Context:
 - Category: ${category || 'Public Infrastructure'}
 - Urgency: ${urgency || 'Medium'}
-- Location: ${locParts || 'Kenya'}
-- Assigned Authority: ${authorityName || 'Responsible County/National Authority'}
+- Exact Reported Location: ${locParts || '(No specific location entered yet — do not invent one)'}
+- Assigned Directory / Authority: ${authorityName || 'Responsible County/National Authority'}
 - Working Title: ${title || '(Not entered yet)'}
-- Existing Citizen Notes: ${description || '(None yet — write from context and any attached photo)'}
+- Citizen Notes: ${description || '(None yet — write strictly from attached photo & context)'}
+
+CRITICAL RULES:
+- Describe ONLY the exact reported issue (${category}) and cite ONLY the exact location above (${locParts || 'unspecified location'}). Never invent street names, landmarks, or unrelated defects.
+- Tailor the request directly to ${authorityName || 'the assigned directory'}.
 
 Write in ${targetLang} and return JSON:
-1. "description": A clear, factual 3-5 sentence description written from the citizen's perspective detailing the exact nature of the issue (including visible details if a photo is attached), affected area/road/facility, practical impact on residents/commuters/safety, and why prompt action by ${authorityName || 'the authority'} is needed. Avoid fake names, dates, or bracketed placeholders.
+1. "description": A clear, factual 3-4 sentence description written from the citizen's perspective detailing the exact issue, the exact location, practical public/safety impact, and urgent remediation needed by ${authorityName || 'the authority'}. No placeholders or fabricated names.
 2. "suggestedTitle": A concise 5-10 word descriptive title in ${targetLang}.`;
 
     const parts: any[] = [{ text: prompt }];
@@ -2225,7 +2477,7 @@ Write in ${targetLang} and return JSON:
         contents: { parts },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          temperature: 0.35,
+          temperature: 0.15,
           maxOutputTokens: 450,
           responseMimeType: 'application/json',
           responseSchema: {
@@ -2361,8 +2613,36 @@ apiApp.post('/api/ai/generate-complaint', async (req, res) => {
 
   const ai = getAiClient();
   const ref = referenceNumber || `FMC-2026-NBI-${Math.floor(1000 + Math.random() * 9000)}`;
-  const targetAuthName = authority?.name || 'Responsible Government Authority';
-  const targetAuthDept = authority?.department || 'Infrastructure & Public Services Directorate';
+
+  const resolvedLocSummary = Array.from(
+    new Set(
+      [
+        location?.address,
+        location?.town,
+        location?.ward,
+        location?.constituency,
+        location?.county ? `${location.county} County` : ''
+      ]
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter(Boolean)
+    )
+  ).join(', ') || 'Kenya';
+
+  const matchedAuthority =
+    authority && authority.name && authority.department
+      ? authority
+      : getAuthorityForCategory(category || 'Other', location?.county, {
+          locationText: resolvedLocSummary,
+          title,
+          description,
+          town: location?.town,
+          address: location?.address,
+          ward: location?.ward,
+          constituency: location?.constituency
+        });
+
+  const targetAuthName = matchedAuthority.name;
+  const targetAuthDept = matchedAuthority.department;
 
   const fallback = buildFallbackComplaintLetters({
     ref,
@@ -2373,7 +2653,9 @@ apiApp.post('/api/ai/generate-complaint', async (req, res) => {
     location,
     reporterName,
     targetAuthName,
-    targetAuthDept
+    targetAuthDept,
+    targetAuthEmail: matchedAuthority.email,
+    targetAuthPhone: matchedAuthority.phone
   });
 
   if (!ai) {
@@ -2381,20 +2663,28 @@ apiApp.post('/api/ai/generate-complaint', async (req, res) => {
   }
 
   try {
-    const locSummary = [location?.town, location?.ward, location?.constituency, location?.county]
-      .filter(Boolean)
-      .join(', ') || 'Kenya';
-    const prompt = `Draft two concise, ready-to-send official Kenyan civic complaint letters (100-130 words each) in JSON:
-Ref: ${ref} | To: ${targetAuthName} (${targetAuthDept})
+    const hasGps =
+      Number.isFinite(Number(location?.latitude)) &&
+      Number.isFinite(Number(location?.longitude)) &&
+      (Math.abs(Number(location?.latitude)) > 0.001 || Math.abs(Number(location?.longitude)) > 0.001);
+    const gpsTag = hasGps
+      ? ` (GPS: ${Number(location.latitude).toFixed(5)}, ${Number(location.longitude).toFixed(5)})`
+      : '';
+
+    const prompt = `Draft two strictly factual, ready-to-send official Kenyan civic complaint letters (100-130 words each) in JSON.
+CRITICAL: Refer ONLY to the exact case, exact location, and exact directory below. Never invent extra details, other places, or a different authority.
+
+Ref: ${ref}
+Target Directory: ${targetAuthName} (${targetAuthDept})
 Category: ${category} | Urgency: ${urgency}
-Location: ${locSummary}
+Exact Location: ${resolvedLocSummary}${gpsTag}
 Title: ${title}
 Description: ${description}
 Reporter: ${reporterName || 'Concerned Citizen'}
 
 Return JSON:
-1. "complaintTextEn": Formal, polite English complaint letter addressed to "${targetAuthName}" citing Ref ${ref}, exact location, public impact, and 2 specific requested actions.
-2. "complaintTextSw": Concise Kiswahili equivalent addressed to "${targetAuthName}" using standard Kenyan administrative terms.`;
+1. "complaintTextEn": Formal English letter addressed directly to "${targetAuthName}" citing Ref ${ref}, exact location "${resolvedLocSummary}${gpsTag}", the reported case details, and 2 actions specific to ${targetAuthName}'s mandate.
+2. "complaintTextSw": Concise Kiswahili equivalent addressed directly to "${targetAuthName}" citing Kumb ${ref} and the exact location.`;
 
     const response = await withAiTimeout(
       ai.models.generateContent({
@@ -2402,7 +2692,7 @@ Return JSON:
         contents: prompt,
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          temperature: 0.25,
+          temperature: 0.15,
           maxOutputTokens: 900,
           responseMimeType: 'application/json',
           responseSchema: {

@@ -26,7 +26,7 @@ export interface RoadAuthorityDetection {
 const KENHA_KEYWORDS = [
   'highway', 'superhighway', 'bypass', 'expressway', 'mombasa road', 'waiyaki way',
   'thika road', 'thika superhighway', 'uhuru highway', 'southern bypass', 'northern bypass',
-  'eastern bypass', 'western bypass', 'jogoo road', 'langata road', 'ngong road',
+  'eastern bypass', 'western bypass', 'langata road',
   'a104', 'a109', 'a1', 'a2', 'a3', 'b1', 'b3', 'c10', 'nakuru highway',
   'eldoret highway', 'kisumu highway', 'naivasha road', 'namanga', 'malindi highway',
   'garissa road', 'dualling', 'flyover', 'interchange', 'trunk road', 'national trunk',
@@ -35,16 +35,22 @@ const KENHA_KEYWORDS = [
 
 const KURA_KEYWORDS = [
   'street', 'avenue', 'lane', 'drive', 'court', 'close', 'estate', 'cbd', 'city',
-  'town center', 'urban', 'traffic light', 'traffic lights', 'traffic signal',
+  'town center', 'town centre', 'urban', 'traffic light', 'traffic lights', 'traffic signal',
   'pedestrian crossing', 'walkway', 'pavement', 'roundabout', 'market street',
-  'commercial center', 'suburb', 'ring road', 'municipality', 'estate road',
-  'plaza', 'shopping center', 'city council', 'urban center'
+  'commercial center', 'suburb', 'ring road', 'outer ring', 'municipality', 'estate road',
+  'plaza', 'shopping center', 'city council', 'urban center', 'ngong road', 'jogoo road',
+  'kenyatta avenue', 'moi avenue', 'argwings kodhek', 'limuru road', 'kiambu road',
+  'juja road', 'kamiti road', 'kangundo road', 'nkrumah road', 'oginga odinga'
 ];
 
 const KERRA_KEYWORDS = [
-  'rural', 'feeder', 'village', 'access road', 'shamba', 'ward road',
+  'rural', 'feeder', 'village', 'access road', 'shamba',
   'constituency road', 'murram', 'dirt road', 'grading', 'bridge crossing',
   'secondary road', 'sub-county road', 'feeder network'
+];
+
+const COUNTY_ROAD_KEYWORDS = [
+  'county road', 'ward road', 'county works', 'market access', 'estate access'
 ];
 
 const URBAN_COUNTIES = ['nairobi', 'mombasa', 'kisumu', 'nakuru', 'uasin gishu', 'kiambu'];
@@ -54,7 +60,7 @@ const URBAN_COUNTIES = ['nairobi', 'mombasa', 'kisumu', 'nakuru', 'uasin gishu',
  * - KeNHA: National Trunk Roads, Class S/A/B/C highways, bypasses & expressways
  * - KURA: Urban roads, city streets, municipal avenues, urban ring roads & traffic lights
  * - KeRRA: Rural feeder roads, constituency connectivity networks
- * - County: Local ward access roads
+ * - County: Local ward & county access roads
  */
 export function detectRoadAuthority(
   combinedText: string,
@@ -70,7 +76,7 @@ export function detectRoadAuthority(
     a => a.county?.toLowerCase() === cty && a.department.toLowerCase().includes('roads')
   ) || kura;
 
-  // 1. Check for explicit KeNHA Highway markers
+  // 1. Check for explicit KeNHA National Trunk / Highway markers
   for (const kw of KENHA_KEYWORDS) {
     if (text.includes(kw)) {
       return {
@@ -81,7 +87,18 @@ export function detectRoadAuthority(
     }
   }
 
-  // 2. Check for explicit KeRRA Rural markers
+  // 2. Check for explicit County / Ward access road markers
+  for (const kw of COUNTY_ROAD_KEYWORDS) {
+    if (text.includes(kw)) {
+      return {
+        authority: countyRoads,
+        jurisdiction: 'county',
+        reason: `Matched county road marker "${kw}". Local ward access roads fall under ${county} County.`
+      };
+    }
+  }
+
+  // 3. Check for explicit KeRRA Rural markers
   for (const kw of KERRA_KEYWORDS) {
     if (text.includes(kw)) {
       return {
@@ -92,7 +109,7 @@ export function detectRoadAuthority(
     }
   }
 
-  // 3. Check for explicit KURA Urban street / traffic lights markers
+  // 4. Check for explicit KURA Urban street / traffic lights markers
   for (const kw of KURA_KEYWORDS) {
     if (text.includes(kw)) {
       return {
@@ -103,7 +120,7 @@ export function detectRoadAuthority(
     }
   }
 
-  // 4. Default based on county profile
+  // 5. Default based on county profile
   if (URBAN_COUNTIES.includes(cty)) {
     return {
       authority: kura,
@@ -112,11 +129,11 @@ export function detectRoadAuthority(
     };
   }
 
-  // Inter-county / rural county fallback
+  // Local county roads fallback for non-trunk roads in devolved counties
   return {
-    authority: kenha,
-    jurisdiction: 'kenha',
-    reason: `National trunk road route in ${county}. Managed by KeNHA.`
+    authority: countyRoads,
+    jurisdiction: 'county',
+    reason: `Local county road in ${county}. Managed by ${county} County Roads & Public Works.`
   };
 }
 
@@ -139,6 +156,7 @@ export function getAuthorityForCategory(
   const nema = ALL_AUTHORITIES.find(a => a.id === 'auth-nat-05') || ALL_AUTHORITIES[4];
   const eacc = ALL_AUTHORITIES.find(a => a.id === 'auth-nat-06') || ALL_AUTHORITIES[5];
   const dci = ALL_AUTHORITIES.find(a => a.id === 'auth-nat-07') || ALL_AUTHORITIES[6];
+  const ntsa = ALL_AUTHORITIES.find(a => a.id === 'auth-nat-11') || ALL_AUTHORITIES[0];
   const ipoa = ALL_AUTHORITIES.find(a => a.id === 'auth-nat-12') || dci;
   const nlc = ALL_AUTHORITIES.find(a => a.id === 'auth-nat-13') || eacc;
   const childline = ALL_AUTHORITIES.find(a => a.id === 'auth-nat-14') || dci;
@@ -166,7 +184,7 @@ export function getAuthorityForCategory(
     a => a.county?.toLowerCase() === lowerCounty && a.department.toLowerCase().includes('water') // Water, Environment dept
   );
 
-  // 1. ROADS, POTHOLES & TRAFFIC LIGHTS (KeNHA / KURA / KeRRA)
+  // 1. ROADS, POTHOLES & TRAFFIC LIGHTS (KeNHA / KURA / KeRRA / County Roads)
   if (
     normCategory === 'Pothole' ||
     normCategory === 'Roads' ||
@@ -178,6 +196,8 @@ export function getAuthorityForCategory(
     if (context?.roadJurisdiction === 'county') return countyRoads;
 
     if (normCategory === 'Broken Traffic Lights') {
+      const combinedLights = `${context?.locationText || ''} ${context?.title || ''} ${context?.description || ''}`.toLowerCase();
+      if (KENHA_KEYWORDS.some((kw) => combinedLights.includes(kw))) return kenha;
       return kura;
     }
 
@@ -195,13 +215,16 @@ export function getAuthorityForCategory(
     return detected.authority;
   }
 
-  // 2. ELECTRICITY / POWER OUTAGES / STREETLIGHTS -> KPLC
+  // 2. ELECTRICITY / POWER OUTAGES / STREETLIGHTS -> KPLC (or KeNHA for highway corridor lighting)
   if (normCategory === 'Electricity') {
     return kplc;
   }
 
   if (normCategory === 'Broken Streetlight') {
-    // If in municipal/city street, can be KURA or KPLC; default to KPLC for power supply
+    const combinedLight = `${context?.locationText || ''} ${context?.town || ''} ${context?.address || ''} ${context?.title || ''} ${context?.description || ''}`.toLowerCase();
+    if (['highway', 'superhighway', 'expressway', 'bypass'].some((kw) => combinedLight.includes(kw))) {
+      return kenha;
+    }
     return kplc;
   }
 
@@ -256,11 +279,11 @@ export function getAuthorityForCategory(
     if (countyHealth) return countyHealth;
   }
 
-  // 5. FLOODING & STORM DRAINS -> NDMU / County Water & Natural Resources
+  // 5. FLOODING & STORM DRAINS -> KeNHA / KURA / County Roads (road drainage) or NDMU (flash floods/disasters)
   if (normCategory === 'Flooding') {
-    const combined = `${context?.title || ''} ${context?.description || ''}`.toLowerCase();
-    if (combined.includes('road') || combined.includes('highway') || combined.includes('culvert')) {
-      return kura;
+    const combined = `${context?.locationText || ''} ${context?.town || ''} ${context?.address || ''} ${context?.title || ''} ${context?.description || ''}`.toLowerCase();
+    if (combined.includes('road') || combined.includes('highway') || combined.includes('culvert') || combined.includes('drain') || combined.includes('street') || combined.includes('bridge')) {
+      return detectRoadAuthority(combined, targetCounty).authority;
     }
     return ndmu || countyWater || nema;
   }
@@ -268,6 +291,12 @@ export function getAuthorityForCategory(
   // 6. GARBAGE & ILLEGAL DUMPING -> County Waste Management & NEMA
   if (normCategory === 'Garbage' || normCategory === 'Illegal Dumping') {
     const combined = `${context?.title || ''} ${context?.description || ''}`.toLowerCase();
+    if (
+      normCategory === 'Illegal Dumping' &&
+      (combined.includes('toxic') || combined.includes('river') || combined.includes('factory') || combined.includes('chemical') || combined.includes('medical') || combined.includes('wetland'))
+    ) {
+      return nema;
+    }
     if (combined.includes('toxic') || combined.includes('river') || combined.includes('factory') || combined.includes('chemical')) {
       return nema;
     }
@@ -326,8 +355,21 @@ export function getAuthorityForCategory(
     return dci;
   }
 
-  // 16. PUBLIC SAFETY & CRIME -> National Police Service HQ
+  // 16. PUBLIC SAFETY & CRIME -> NTSA (for road transport/safety) or National Police Service HQ
   if (normCategory === 'Public Safety') {
+    const safetyText = `${context?.title || ''} ${context?.description || ''} ${context?.locationText || ''}`.toLowerCase();
+    if (
+      safetyText.includes('traffic') ||
+      safetyText.includes('matatu') ||
+      safetyText.includes('psv') ||
+      safetyText.includes('speed bump') ||
+      safetyText.includes('speeding') ||
+      safetyText.includes('accident') ||
+      safetyText.includes('road sign') ||
+      safetyText.includes('zebra crossing')
+    ) {
+      return ntsa;
+    }
     return nps;
   }
 

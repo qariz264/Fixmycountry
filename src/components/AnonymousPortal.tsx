@@ -27,6 +27,7 @@ import {
 import { IssueReport, IssueCategory } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
 import { compressImageFile, isShareableMediaUrl } from '../utils/imageUtils';
+import { getAuthorityForCategory } from '../utils/authorityMatcher';
 import { lookupConfidentialReportInFirestore } from '../utils/firestoreReports';
 import { isFirestoreQuotaError } from '../firebase';
 import { ReportCard } from './ReportCard';
@@ -146,12 +147,13 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
           urgency,
           location: {
             county,
-            town: town.trim() || `${county} Region`
+            town: town.trim() || ''
           },
-          authorityName:
-            reportMode === 'sensitive'
-              ? 'DCI Gender & Protection Desk / Childline Kenya'
-              : 'Ethics and Anti-Corruption Commission (EACC)',
+          authorityName: getAuthorityForCategory(category, county, {
+            title: title.trim(),
+            description: description.trim(),
+            town: town.trim()
+          }).name,
           language
         })
       });
