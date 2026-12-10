@@ -19,6 +19,7 @@ import { KENYA_COUNTIES } from '../data/initialData';
 import { getAuthorityForCategory, detectRoadAuthority, getCategoryAuthorityGuidance, ALL_AUTHORITIES } from '../utils/authorityMatcher';
 import { searchKenyanLocations, LocationSuggestion, KENYAN_LOCATION_SUGGESTIONS } from '../data/kenyanLocations';
 import { compressImageFile, isShareableMediaUrl } from '../utils/imageUtils';
+import { extractImageExifGps } from '../utils/exifGps';
 import { isFirestoreQuotaError } from '../firebase';
 
 interface ReportIssueModalProps {
@@ -137,6 +138,8 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
 
   // AI Analysis & Submission State
   const [generatingDescription, setGeneratingDescription] = useState(false);
+  const [generatingFullReport, setGeneratingFullReport] = useState(false);
+  const [exifMetadataNote, setExifMetadataNote] = useState<string | null>(null);
   const [analyzingAi, setAnalyzingAi] = useState(false);
   const [aiAnalysisResult, setAiAnalysisResult] = useState<any | null>(null);
   const [complaintPreview, setComplaintPreview] = useState<{ en: string; sw: string } | null>(null);
@@ -159,20 +162,119 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     'Human Trafficking', 'Police Brutality & Extortion', 'Other'
   ];
 
-  // Auto-locate GPS from real device
+  // Reverse-geocode GPS coordinates to Kenyan county, ward, road & town
+  const reverseGeocodeCoordinates = async (
+    lat: number,
+    lng: number,
+    source: 'exif' | 'gps'
+  ): Promise<{
+    county: string;
+    constituency: string;
+    ward: string;
+    town: string;
+    address: string;
+    label: string;
+    latitude: number;
+    longitude: number;
+  }> => {
+    const roundedLat = Number(lat.toFixed(5));
+    const roundedLng = Number(lng.toFixed(5));
+    setLatitude(roundedLat);
+    setLongitude(roundedLng);
+
+    try {
+      const res = await fetch('/api/location/reverse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ latitude: roundedLat, longitude: roundedLng })
+      });
+      if (res.ok) {
+        const geo = await res.json();
+        const nextCounty = geo.county || county;
+        const nextConstituency = geo.constituency || '';
+        const nextWard = geo.ward || '';
+        const nextTown = geo.town || '';
+        const nextAddress = geo.address || geo.label || '';
+        const nextLabel = geo.label || `${roundedLat}, ${roundedLng}`;
+
+        setCounty(nextCounty);
+        if (nextConstituency) setConstituency(nextConstituency);
+        if (nextWard) setWard(nextWard);
+        if (nextTown) setTown(nextTown);
+        if (nextAddress) setAddress(nextAddress);
+        setPinnedLocationLabel(nextLabel);
+        setLocationSearchQuery(nextLabel);
+        setGpsStatusMessage(
+          source === 'exif'
+            ? (language === 'sw'
+                ? `Eneo limepatikana kutoka metadata ya picha: ${nextLabel}`
+                : `Extracted from photo metadata: ${nextLabel}`)
+            : `GPS Locked: ${nextLabel} (${roundedLat}, ${roundedLng})`
+        );
+        if (source === 'exif') {
+          setExifMetadataNote(
+            language === 'sw'
+              ? `Majira ya GPS yametolewa kwenye picha: ${nextLabel} (${roundedLat}, ${roundedLng})`
+              : `Location extracted from image metadata: ${nextLabel} (${roundedLat}, ${roundedLng})`
+          );
+        }
+
+        return {
+          county: nextCounty,
+          constituency: nextConstituency,
+          ward: nextWard,
+          town: nextTown,
+          address: nextAddress,
+          label: nextLabel,
+          latitude: roundedLat,
+          longitude: roundedLng
+        };
+      }
+    } catch (err) {
+      console.warn('Reverse geocoding error:', err);
+    }
+
+    const fallbackLabel = `GPS Coordinates: ${roundedLat}, ${roundedLng}`;
+    setPinnedLocationLabel(fallbackLabel);
+    setGpsStatusMessage(
+      source === 'exif'
+        ? `Photo GPS extracted: ${roundedLat}, ${roundedLng}`
+        : `GPS Locked: Lat ${roundedLat}, Long ${roundedLng}`
+    );
+    if (source === 'exif') {
+      setExifMetadataNote(
+        language === 'sw'
+          ? `Majira ya GPS yametolewa kwenye picha (${roundedLat}, ${roundedLng})`
+          : `GPS coordinates extracted from photo metadata (${roundedLat}, ${roundedLng})`
+      );
+    }
+
+    return {
+      county,
+      constituency,
+      ward,
+      town: town || fallbackLabel,
+      address: address || fallbackLabel,
+      label: fallbackLabel,
+      latitude: roundedLat,
+      longitude: roundedLng
+    };
+  };
+
+  // Auto-locate GPS from real device and reverse-geocode street/county
   const handleGetGps = () => {
     setLocating(true);
     setGpsStatusMessage(null);
     if ('geolocation' in navigator) {
       navigator.geolocation.getCurrentPosition(
-        (pos) => {
+        async (pos) => {
           const lat = parseFloat(pos.coords.latitude.toFixed(5));
           const lng = parseFloat(pos.coords.longitude.toFixed(5));
-          setLatitude(lat);
-          setLongitude(lng);
-          setPinnedLocationLabel(`GPS Coordinates: ${lat}, ${lng}`);
-          setGpsStatusMessage(`GPS Locked: Lat ${lat}, Long ${lng}`);
-          setLocating(false);
+          try {
+            await reverseGeocodeCoordinates(lat, lng, 'gps');
+          } finally {
+            setLocating(false);
+          }
         },
         (err) => {
           console.warn('GPS error:', err);
@@ -187,7 +289,104 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     }
   };
 
-  // Add media file from device (compressed for cloud persistence across all users)
+  // Generate full report (category, urgency, title, description, assessment & complaint letter) from uploaded photo(s) + location
+  const handleGenerateReportFromMedia = async (
+    overridePhotos?: string[],
+    overrideLocation?: {
+      county?: string;
+      constituency?: string;
+      ward?: string;
+      town?: string;
+      address?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+    }
+  ) => {
+    if (generatingFullReport) return;
+    const activePhotos = overridePhotos ?? photos;
+    const locCounty = overrideLocation?.county || county;
+    const locConstituency = overrideLocation?.constituency ?? constituency.trim();
+    const locWard = overrideLocation?.ward ?? ward.trim();
+    const locTown = overrideLocation?.town ?? (town.trim() || pinnedLocationLabel);
+    const locAddress = overrideLocation?.address ?? (address.trim() || pinnedLocationLabel);
+    const locLat = overrideLocation?.latitude !== undefined ? overrideLocation.latitude : latitude;
+    const locLng = overrideLocation?.longitude !== undefined ? overrideLocation.longitude : longitude;
+
+    setSubmitError(null);
+    setGeneratingFullReport(true);
+    try {
+      const res = await fetch('/api/ai/generate-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          photos: activePhotos.slice(0, 2),
+          location: {
+            county: locCounty,
+            constituency: locConstituency,
+            ward: locWard,
+            town: locTown,
+            address: locAddress,
+            latitude: locLat ?? undefined,
+            longitude: locLng ?? undefined
+          },
+          existingTitle: title.trim(),
+          existingDescription: description.trim(),
+          existingCategory: category,
+          existingUrgency: urgency,
+          reporterName: isAnonymous
+            ? 'Anonymous Citizen'
+            : (currentUser?.name || customReporterName.trim() || 'Citizen Reporter'),
+          language
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data?.description) {
+        throw new Error(data?.error || 'Unable to generate report from image and location right now.');
+      }
+
+      if (data.category && categoriesList.includes(data.category as IssueCategory)) {
+        setCategory(data.category as IssueCategory);
+        setSelectedAuthorityId('');
+        setRoadJurisdiction('auto');
+      }
+      if (data.urgency && ['Low', 'Medium', 'High', 'Critical'].includes(data.urgency)) {
+        setUrgency(data.urgency as UrgencyLevel);
+      }
+      if (data.title) {
+        setTitle(data.title);
+      }
+      setDescription(data.description);
+      setAiAnalysisResult({
+        confidenceScore: 0.94,
+        detectedIssue: data.title || data.category,
+        severityRating: data.urgency === 'Critical' ? 9 : data.urgency === 'High' ? 8 : 6,
+        urgencyRecommended: data.urgency || urgency,
+        isDuplicateNearby: false,
+        moderationPassed: true,
+        detectedObjects: Array.isArray(data.detectedObjects) ? data.detectedObjects : [data.category || category],
+        suggestedCategory: data.category || category,
+        summary: data.summary || data.detectedLocationHint || 'Report generated from uploaded image and location.'
+      });
+      if (data.complaintTextEn && data.complaintTextSw) {
+        setComplaintPreview({
+          en: data.complaintTextEn,
+          sw: data.complaintTextSw
+        });
+      }
+    } catch (err: any) {
+      setSubmitError(
+        err?.message ||
+          (language === 'sw'
+            ? 'Imeshindwa kutengeneza ripoti kutoka kwa picha na eneo. Tafadhali jaza maelezo mwenyewe.'
+            : 'Unable to generate full report from photo and location right now. Please enter details manually.')
+      );
+    } finally {
+      setGeneratingFullReport(false);
+    }
+  };
+
+  // Add media file from device: extract EXIF GPS from raw file BEFORE compression strips metadata
   const handleDeviceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -204,16 +403,60 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     try {
       const selectedFiles = (Array.from(files) as File[]).slice(0, remainingSlots);
       const newlyCompressed: string[] = [];
+      let extractedExifCoords: { latitude: number; longitude: number } | null = null;
+      let checkedImageExif = false;
+
       for (const file of selectedFiles) {
         try {
-          const compressed = await compressImageFile(file);
+          const isImage = file.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|tiff?)$/i.test(file.name);
+          const [compressed, exifCoords] = await Promise.all([
+            compressImageFile(file),
+            isImage && !extractedExifCoords ? extractImageExifGps(file) : Promise.resolve(null)
+          ]);
+          if (isImage) checkedImageExif = true;
+          if (exifCoords && !extractedExifCoords) {
+            extractedExifCoords = exifCoords;
+          }
           newlyCompressed.push(compressed);
         } catch (err: any) {
           setSubmitError(err?.message || 'Unable to attach file. Please select a JPEG or PNG image.');
         }
       }
+
       if (newlyCompressed.length > 0) {
-        setPhotos((prev) => [...prev, ...newlyCompressed].slice(0, 4));
+        const updatedPhotos = [...photos, ...newlyCompressed].slice(0, 4);
+        setPhotos(updatedPhotos);
+
+        let resolvedGeo:
+          | {
+              county: string;
+              constituency: string;
+              ward: string;
+              town: string;
+              address: string;
+              latitude: number;
+              longitude: number;
+            }
+          | undefined;
+
+        if (extractedExifCoords) {
+          resolvedGeo = await reverseGeocodeCoordinates(
+            extractedExifCoords.latitude,
+            extractedExifCoords.longitude,
+            'exif'
+          );
+        } else if (checkedImageExif && latitude === null && longitude === null) {
+          setExifMetadataNote(
+            language === 'sw'
+              ? 'Picha haina majira ya GPS kwenye metadata (programu kama WhatsApp hufuta EXIF). Tafuta eneo au tumia GPS hapa chini.'
+              : 'No GPS coordinates found in photo metadata (messaging apps often strip EXIF). Search a location or click Use current GPS below.'
+          );
+        }
+
+        // Automatically draft the report on first photo upload when title & description are still blank
+        if (!title.trim() && !description.trim()) {
+          void handleGenerateReportFromMedia(updatedPhotos, resolvedGeo);
+        }
       }
     } finally {
       setUploadingMedia(false);
@@ -471,6 +714,8 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       setComplaintPreview(null);
       setPinnedLocationLabel('');
       setLocationSearchQuery('');
+      setExifMetadataNote(null);
+      setGpsStatusMessage(null);
       onClose();
     } catch (err: any) {
       const isUserAdmin = currentUser?.email?.toLowerCase() === 'stephenkariuki955@gmail.com';
@@ -610,6 +855,52 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                 {language === 'sw' ? 'Ongeza' : 'Add URL'}
               </button>
             </div>
+
+            {exifMetadataNote && (
+              <div className={`px-3 py-2 rounded-lg border text-[11px] flex items-center gap-2 ${
+                latitude !== null && longitude !== null
+                  ? 'bg-teal-50/70 border-teal-200 text-teal-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-600'
+              }`}>
+                <MapPin className={`w-3.5 h-3.5 shrink-0 ${latitude !== null && longitude !== null ? 'text-teal-700' : 'text-slate-400'}`} />
+                <span>{exifMetadataNote}</span>
+              </div>
+            )}
+
+            {(photos.length > 0 || Boolean(pinnedLocationLabel || town.trim() || locationSearchQuery.trim() || latitude !== null)) && (
+              <div className="p-3 rounded-xl bg-teal-50/60 border border-teal-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-slate-700">
+                  <span className="font-semibold text-teal-950 block">
+                    {language === 'sw'
+                      ? 'Tengeneza ripoti kamili kutoka kwa picha na eneo'
+                      : 'Auto-draft report from photo & location'}
+                  </span>
+                  <span className="text-[11px] text-slate-600">
+                    {language === 'sw'
+                      ? 'AI itatambua aina ya tatizo, kichwa, maelezo kamili na barua rasmi.'
+                      : 'Fills category, urgency, title, detailed description, and complaint draft automatically.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateReportFromMedia()}
+                  disabled={generatingFullReport || uploadingMedia}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:bg-teal-400 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                >
+                  {generatingFullReport ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{language === 'sw' ? 'Inachambua picha...' : 'Generating report...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{language === 'sw' ? 'Tengeneza ripoti kwa AI' : 'Generate report from photo & location'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </section>
 
           {/* Location Section */}
