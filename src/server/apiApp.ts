@@ -1887,8 +1887,19 @@ async function withAiTimeout<T>(promise: Promise<T>, timeoutMs: number, label: s
   }
 }
 
-const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
-const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_FALLBACK_MODEL = 'gemini-4-hydrogen';
+
+function applyModelCompatibleConfig(model: string, config: any) {
+  if (!config || typeof config !== 'object') return config;
+  if (model === 'gemini-4-hydrogen' && config.thinkingConfig?.thinkingLevel === ThinkingLevel.MINIMAL) {
+    return {
+      ...config,
+      thinkingConfig: { ...config.thinkingConfig, thinkingLevel: ThinkingLevel.LOW }
+    };
+  }
+  return config;
+}
 
 function isRetryableGeminiError(err: any): boolean {
   const status = Number(err?.status ?? err?.code ?? 0);
@@ -1903,6 +1914,7 @@ function isRetryableGeminiError(err: any): boolean {
     msg.includes('overloaded') ||
     msg.includes('resource_exhausted') ||
     msg.includes('not found') ||
+    msg.includes('thinking level') ||
     msg.includes('timed out')
   );
 }
@@ -1918,7 +1930,7 @@ function formatFriendlyAiError(err: any, fallbackText: string): string {
     lower.includes('resource_exhausted') ||
     lower.includes('429')
   ) {
-    return 'Fixy AI is experiencing high demand right now. Please try again in a moment.';
+    return 'Fixy AI is experiencing high demand on shared servers right now. Please try again in a moment.';
   }
   if (lower.includes('api_key') || lower.includes('permission') || lower.includes('403') || lower.includes('401')) {
     return 'AI service is temporarily unavailable. Please try again shortly.';
@@ -1940,8 +1952,12 @@ async function generateContentWithModelFallback(
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     try {
+      const reqPayload = buildRequest(model);
+      if (reqPayload?.config) {
+        reqPayload.config = applyModelCompatibleConfig(model, reqPayload.config);
+      }
       return await withAiTimeout(
-        ai.models.generateContent(buildRequest(model)),
+        ai.models.generateContent(reqPayload),
         timeoutMs,
         `${label}:${model}`
       );
@@ -2376,9 +2392,10 @@ Return strict JSON:
 
     const parts: any[] = [...imageInlineParts, { text: prompt }];
 
-    const response = await withAiTimeout(
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+    const response = await generateContentWithModelFallback(
+      ai,
+      (model) => ({
+        model,
         contents: { parts },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -2934,10 +2951,10 @@ apiApp.post('/api/ai/assistant/stream', async (req, res) => {
         const stream = await ai.models.generateContentStream({
           model,
           contents,
-          config: {
+          config: applyModelCompatibleConfig(model, {
             systemInstruction: buildFixySystemInstruction(context),
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
-          }
+          })
         });
 
         for await (const chunk of stream) {
@@ -3031,7 +3048,7 @@ apiApp.post('/api/ai/assistant', async (req, res) => {
   } catch (err: any) {
     console.error('Gemini AI assistant error:', err);
     res.status(503).json({
-      error: formatFriendlyAiError(err, 'Fixy AI is experiencing high demand right now. Please try again in a moment.')
+      error: formatFriendlyAiError(err, 'Unable to reach Fixy AI right now. Please try again in a moment.')
     });
   }
 });
