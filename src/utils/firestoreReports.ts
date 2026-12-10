@@ -294,7 +294,12 @@ export function saveReportsSnapshotCache(reports: IssueReport[]): void {
       window.localStorage.setItem(REPORTS_SNAPSHOT_CACHE_KEY, JSON.stringify(reports.slice(0, 10)));
       window.localStorage.setItem(REPORTS_SNAPSHOT_META_KEY, String(Date.now()));
     } catch {
-      // Ignore storage quota limitations
+      try {
+        window.localStorage.setItem(REPORTS_SNAPSHOT_CACHE_KEY, JSON.stringify(reports.slice(0, 4)));
+        window.localStorage.setItem(REPORTS_SNAPSHOT_META_KEY, String(Date.now()));
+      } catch {
+        // Ignore storage quota limitations
+      }
     }
   }
 }
@@ -896,7 +901,7 @@ export async function resolveReportInFirestore(
   const cleanPhoto = await compressSinglePhotoForFirestore(
     trimmedPhoto,
     '',
-    75_000
+    260_000
   );
   if (!isUploadedRasterDataImage(cleanPhoto)) {
     throw new Error('The uploaded resolution photo could not be processed. Please choose a clear JPEG or PNG photo.');
@@ -980,7 +985,7 @@ export async function updateReportStatusInFirestore(
     const cleanPhoto = await compressSinglePhotoForFirestore(
       trimmedPhoto,
       '',
-      75_000
+      260_000
     );
     if (!isUploadedRasterDataImage(cleanPhoto)) {
       throw new Error('The uploaded resolution photo could not be processed. Please choose a clear JPEG or PNG photo.');

@@ -1,7 +1,7 @@
 /**
- * Utilities for compressing uploaded evidence photos & videos cleanly
- * so ALL uploaded images (up to 4 per report) fit inside Firestore's 1 MiB limit
- * and render reliably for every user on every device.
+ * Utilities for high-resolution image optimization so uploaded evidence photos
+ * retain sharp HD detail (up to 1920px wide via WebP/JPEG encoding) while staying
+ * within Firestore's 500 KB per-field rule and 1 MiB document size limit.
  */
 
 export const DEFAULT_REPORT_PHOTO_FALLBACK =
@@ -9,6 +9,12 @@ export const DEFAULT_REPORT_PHOTO_FALLBACK =
 
 export const BROKEN_LEGACY_REPORT_PHOTO_PREFIX =
   'https://images.unsplash.com/photo-1541888946425-d0fbb186a5b3';
+
+export const HIGH_RES_MAX_WIDTH = 1920;
+export const HIGH_RES_DEFAULT_QUALITY = 0.88;
+export const SINGLE_PHOTO_TARGET_BYTES = 320_000;
+export const SINGLE_PHOTO_HARD_LIMIT_BYTES = 440_000; // Stays below firestore.rules 500,000 byte limit
+export const REPORT_PHOTOS_TOTAL_BUDGET_BYTES = 660_000; // Leaves ample room inside Firestore's 1 MiB doc limit
 
 export function isShareableMediaUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -39,10 +45,25 @@ function isImageFile(file: File): boolean {
   return /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|svg)$/i.test(file.name || '');
 }
 
+function isWebNativeDataImage(dataUrl: string): boolean {
+  return /^data:image\/(jpeg|jpg|webp|png|gif|avif);base64,/i.test(dataUrl);
+}
+
+function encodeCanvasHighQuality(canvas: HTMLCanvasElement, quality: number): string {
+  // Prefer WebP when supported (~30-40% sharper detail per byte than JPEG)
+  const webpData = canvas.toDataURL('image/webp', quality);
+  const jpegData = canvas.toDataURL('image/jpeg', quality);
+
+  if (webpData.startsWith('data:image/webp') && webpData.length <= jpegData.length) {
+    return webpData;
+  }
+  return jpegData;
+}
+
 export async function compressImageFile(
   file: File,
-  maxWidth = 680,
-  quality = 0.58
+  maxWidth = HIGH_RES_MAX_WIDTH,
+  quality = HIGH_RES_DEFAULT_QUALITY
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -51,8 +72,8 @@ export async function compressImageFile(
       const rawResult = reader.result as string;
       const looksLikeImage = isImageFile(file) || rawResult.startsWith('data:image/');
       if (!looksLikeImage) {
-        // Non-image files (e.g. small video clips): allow up to 120 KB
-        if (rawResult.length <= 120_000) {
+        // Non-image files (e.g. small video clips): allow up to 350 KB
+        if (rawResult.length <= 350_000) {
           resolve(rawResult);
         } else {
           reject(
@@ -64,19 +85,19 @@ export async function compressImageFile(
         return;
       }
 
-      compressDataUrlToBudget(rawResult, 75_000, maxWidth, quality)
+      compressDataUrlToBudget(rawResult, SINGLE_PHOTO_TARGET_BYTES, maxWidth, quality)
         .then((compressed) => {
-          if (compressed.length <= 160_000) {
+          if (compressed.length <= SINGLE_PHOTO_HARD_LIMIT_BYTES) {
             resolve(compressed);
           } else {
-            reject(new Error('Image format could not be compressed for upload. Please try a JPEG or PNG photo.'));
+            reject(new Error('Image format could not be optimized for upload. Please try a JPEG, PNG, or WebP photo.'));
           }
         })
         .catch(() => {
-          if (rawResult.length <= 120_000) {
+          if (rawResult.length <= SINGLE_PHOTO_HARD_LIMIT_BYTES && isWebNativeDataImage(rawResult)) {
             resolve(rawResult);
           } else {
-            reject(new Error('Unable to decode image file. Please try a JPEG or PNG photo.'));
+            reject(new Error('Unable to decode image file. Please try a JPEG, PNG, or WebP photo.'));
           }
         });
     };
@@ -86,8 +107,8 @@ export async function compressImageFile(
 
 export async function compressDataUrl(
   dataUrl: string,
-  maxWidth = 960,
-  quality = 0.72
+  maxWidth = HIGH_RES_MAX_WIDTH,
+  quality = HIGH_RES_DEFAULT_QUALITY
 ): Promise<string> {
   if (!dataUrl.startsWith('data:image')) {
     return dataUrl;
@@ -107,13 +128,16 @@ export async function compressDataUrl(
         resolve(dataUrl);
         return;
       }
-      // Fill white background before JPEG export so transparent PNGs stay clean
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      // Fill white background before export so transparent PNGs stay clean
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, targetW, targetH);
       ctx.drawImage(img, 0, 0, targetW, targetH);
-      let compressed = canvas.toDataURL('image/jpeg', quality);
-      if (compressed.length > 300_000) {
-        compressed = canvas.toDataURL('image/jpeg', Math.min(quality, 0.5));
+
+      let compressed = encodeCanvasHighQuality(canvas, quality);
+      if (compressed.length > SINGLE_PHOTO_HARD_LIMIT_BYTES) {
+        compressed = encodeCanvasHighQuality(canvas, Math.min(quality, 0.72));
       }
       resolve(compressed);
     };
@@ -124,32 +148,34 @@ export async function compressDataUrl(
 export async function compressDataUrlToBudget(
   dataUrl: string,
   maxBytes: number,
-  initialWidth = 960,
-  initialQuality = 0.72
+  initialWidth = HIGH_RES_MAX_WIDTH,
+  initialQuality = HIGH_RES_DEFAULT_QUALITY
 ): Promise<string> {
   if (!dataUrl.startsWith('data:image')) {
     return dataUrl;
   }
-  if (dataUrl.length <= maxBytes && !dataUrl.startsWith('data:image/png')) {
+  if (dataUrl.length <= maxBytes && isWebNativeDataImage(dataUrl)) {
     return dataUrl;
   }
 
+  // HD-first optimization ladder: preserve high resolution before stepping down dimensions
   const attempts: Array<[number, number]> = [
     [initialWidth, initialQuality],
-    [800, 0.6],
-    [640, 0.5],
-    [520, 0.42],
-    [400, 0.36],
-    [320, 0.3],
-    [240, 0.25],
-    [180, 0.2],
-    [140, 0.18]
+    [Math.min(initialWidth, 1600), 0.84],
+    [Math.min(initialWidth, 1600), 0.76],
+    [Math.min(initialWidth, 1440), 0.72],
+    [Math.min(initialWidth, 1280), 0.68],
+    [1080, 0.62],
+    [960, 0.56],
+    [800, 0.48],
+    [640, 0.4],
+    [480, 0.34]
   ];
 
   let best = dataUrl;
   for (const [w, q] of attempts) {
     const candidate = await compressDataUrl(dataUrl, w, q);
-    if (candidate.length < best.length || !best.startsWith('data:image/jpeg')) {
+    if (candidate.length < best.length || !isWebNativeDataImage(best)) {
       best = candidate;
     }
     if (best.length <= maxBytes) {
@@ -162,7 +188,7 @@ export async function compressDataUrlToBudget(
 export async function compressSinglePhotoForFirestore(
   photoUrl: string,
   fallbackUrl: string,
-  maxBytes = 75_000
+  maxBytes = 260_000
 ): Promise<string> {
   const trimmed = (photoUrl || '').trim();
   if (!isShareableMediaUrl(trimmed)) {
@@ -170,13 +196,13 @@ export async function compressSinglePhotoForFirestore(
   }
   if (trimmed.startsWith('data:image')) {
     try {
-      const compressed = await compressDataUrlToBudget(trimmed, maxBytes, 680, 0.56);
-      return compressed.length <= 160_000 ? compressed : fallbackUrl;
+      const compressed = await compressDataUrlToBudget(trimmed, maxBytes, 1600, 0.86);
+      return compressed.length <= SINGLE_PHOTO_HARD_LIMIT_BYTES ? compressed : fallbackUrl;
     } catch {
-      return trimmed.length <= 160_000 ? trimmed : fallbackUrl;
+      return trimmed.length <= SINGLE_PHOTO_HARD_LIMIT_BYTES ? trimmed : fallbackUrl;
     }
   }
-  return trimmed.length <= 160_000 ? trimmed : fallbackUrl;
+  return trimmed.length <= SINGLE_PHOTO_HARD_LIMIT_BYTES ? trimmed : fallbackUrl;
 }
 
 export async function sanitizePhotosForFirestore(photos: string[]): Promise<string[]> {
@@ -187,16 +213,16 @@ export async function sanitizePhotosForFirestore(photos: string[]): Promise<stri
 
   if (limited.length === 0) return [];
 
-  // Keep total photo payload compact (~160 KB) so documents minimize 4 KiB Firestore read units while preserving up to 4 images.
-  const MAX_TOTAL = 160_000;
+  // Allocate generous HD byte budgets across up to 4 photos while remaining safely below Firestore's 1 MiB document cap.
+  const MAX_TOTAL = REPORT_PHOTOS_TOTAL_BUDGET_BYTES;
   const dataImageCount = limited.filter((p) => p.startsWith('data:image')).length;
   const nonDataBytes = limited
     .filter((p) => !p.startsWith('data:image'))
     .reduce((sum, p) => sum + p.length, 0);
 
   const perImageBudget = Math.min(
-    75_000,
-    Math.max(35_000, Math.floor((MAX_TOTAL - nonDataBytes) / Math.max(1, dataImageCount)))
+    380_000,
+    Math.max(120_000, Math.floor((MAX_TOTAL - nonDataBytes) / Math.max(1, dataImageCount)))
   );
 
   const processed: string[] = [];
@@ -206,26 +232,36 @@ export async function sanitizePhotosForFirestore(photos: string[]): Promise<stri
     let candidate = item;
     if (item.startsWith('data:image')) {
       try {
-        candidate = await compressDataUrlToBudget(item, perImageBudget, 640, 0.56);
+        candidate = await compressDataUrlToBudget(
+          item,
+          perImageBudget,
+          dataImageCount === 1 ? 1920 : 1600,
+          0.86
+        );
       } catch {
         candidate = item;
       }
       const remaining = MAX_TOTAL - totalBytes;
-      if (candidate.length > remaining && remaining >= 20_000) {
+      if (candidate.length > remaining && remaining >= 60_000) {
         try {
-          candidate = await compressDataUrlToBudget(item, Math.max(20_000, remaining - 2_000), 420, 0.32);
+          candidate = await compressDataUrlToBudget(
+            item,
+            Math.max(60_000, remaining - 4_000),
+            1280,
+            0.7
+          );
         } catch {
           // keep candidate
         }
       }
     }
 
-    if (candidate.length <= 160_000 && totalBytes + candidate.length <= MAX_TOTAL) {
+    if (candidate.length <= SINGLE_PHOTO_HARD_LIMIT_BYTES && totalBytes + candidate.length <= MAX_TOTAL) {
       processed.push(candidate);
       totalBytes += candidate.length;
     } else {
       throw new Error(
-        'One of the uploaded images is too large to store with the rest of your attachments. Please remove an extra file or use smaller JPEG/PNG photos.'
+        'One of the uploaded images is too large to store with the rest of your attachments. Please remove an extra file or use smaller JPEG/PNG/WebP photos.'
       );
     }
   }
