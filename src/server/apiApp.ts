@@ -1695,22 +1695,196 @@ apiApp.get('/api/analytics', (req, res) => {
 
 // ==================== AI ENDPOINTS ====================
 
-apiApp.post('/api/ai/analyze-issue', async (req, res) => {
-  const { title, description, category, photoBase64, county } = req.body;
+async function withAiTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function buildFallbackDetailedDescription(input: {
+  title?: string;
+  description?: string;
+  category?: string;
+  urgency?: string;
+  location?: { county?: string; constituency?: string; ward?: string; town?: string; address?: string };
+  authorityName?: string;
+  language?: string;
+}): { description: string; suggestedTitle: string } {
+  const isSw = input.language === 'sw';
+  const cat = (input.category || 'Public Infrastructure').trim();
+  const titleText = (input.title || '').trim();
+  const notes = (input.description || '').trim();
+  const county = input.location?.county || 'Nairobi';
+  const town = input.location?.town || input.location?.address || `${county} County`;
+  const areaParts = [input.location?.town, input.location?.ward, input.location?.constituency, `${county} County`]
+    .map((x) => (x || '').trim())
+    .filter(Boolean);
+  const place = Array.from(new Set(areaParts)).join(', ');
+  const urgency = input.urgency || 'High';
+  const authority = input.authorityName || 'the responsible authority';
+
+  if (isSw) {
+    const suggestedTitle = titleText || `Tatizo la ${cat} katika eneo la ${town}`;
+    const noteSentence = notes ? ` Maelezo ya awali: ${notes}.` : '';
+    const generated = `Kuna tatizo kubwa la ${cat.toLowerCase()} lililoripotiwa katika ${place} (${suggestedTitle}).${noteSentence} Hali hii inaathiri usalama wa wananchi, usafiri, na huduma za kila siku kwa wakazi na watumiaji wa eneo hili. Kutokana na kiwango cha dharura (${urgency}), tunaiomba ${authority} kufanya ukaguzi wa haraka na kuchukua hatua za matengenezo mara moja.`;
+    return { description: generated, suggestedTitle };
+  }
+
+  const suggestedTitle = titleText || `${cat} issue reported in ${town}`;
+  const noteSentence = notes ? ` Additional site observations: ${notes.replace(/\.+$/, '')}.` : '';
+  const generated = `A ${urgency.toLowerCase()}-priority ${cat.toLowerCase()} issue (${suggestedTitle}) has been reported in ${place}.${noteSentence} The situation poses ongoing safety, mobility, and public service disruption risks for residents, pedestrians, and daily commuters in the area. Prompt inspection and corrective remediation by ${authority} is requested to restore safe conditions.`;
+  return { description: generated, suggestedTitle };
+}
+
+function buildFallbackComplaintLetters(input: {
+  ref: string;
+  category?: string;
+  title?: string;
+  description?: string;
+  urgency?: string;
+  location?: { county?: string; constituency?: string; ward?: string; town?: string };
+  reporterName?: string;
+  targetAuthName: string;
+  targetAuthDept: string;
+}) {
+  const today = new Date().toLocaleDateString('en-KE', { year: 'numeric', month: 'short', day: 'numeric' });
+  const locText = [input.location?.town, input.location?.ward, input.location?.constituency, input.location?.county]
+    .filter(Boolean)
+    .join(', ') || 'Kenya';
+  const reporter = input.reporterName || 'Concerned Citizen';
+
+  return {
+    complaintTextEn: `OFFICIAL CIVIC COMPLAINT\nRef: ${input.ref} | Date: ${today}\nTo: The Director / Head of Operations,\n${input.targetAuthName} (${input.targetAuthDept})\n\nSubject: Urgent Action Required — ${input.title || input.category || 'Infrastructure Issue'} (${input.urgency || 'High'} Priority)\nLocation: ${locText}\n\nDear Sir/Madam,\nI am writing to formally report a ${String(input.category || 'public service').toLowerCase()} concern at ${locText}. ${input.description || ''}\n\nRequested Actions:\n1. Dispatch a technical inspection team to assess the site within 48 hours.\n2. Carry out permanent remediation and update the public tracking record.\n\nYours faithfully,\n${reporter}`,
+    complaintTextSw: `LALAMIKO RASMI LA URAIA\nKumb: ${input.ref} | Tarehe: ${today}\nKwa: Mkurugenzi / Msimamizi Mkuu,\n${input.targetAuthName} (${input.targetAuthDept})\n\nYah: Hatua ya Haraka Inahitajika — ${input.title || input.category || 'Tatizo la Miundombinu'} (Dharura: ${input.urgency || 'High'})\nMahali: ${locText}\n\nNdugu Mkurugenzi,\nNinaandika kuripoti rasmi tatizo la ${String(input.category || 'miundombinu').toLowerCase()} katika eneo la ${locText}. ${input.description || ''}\n\nHatua Zinazoombwa:\n1. Kutuma timu ya ukaguzi kufanya tathmini katika eneo husika ndani ya saa 48.\n2. Kutekeleza matengenezo ya kudumu na kusasisha hali ya ripoti hii.\n\nWako mwaminifu,\n${reporter}`
+  };
+}
+
+apiApp.post('/api/ai/generate-description', async (req, res) => {
+  const {
+    title,
+    description,
+    category,
+    urgency,
+    location,
+    authorityName,
+    photoBase64,
+    language
+  } = req.body || {};
+
+  const fallback = buildFallbackDetailedDescription({
+    title,
+    description,
+    category,
+    urgency,
+    location,
+    authorityName,
+    language
+  });
 
   const ai = getAiClient();
   if (!ai) {
+    return res.json(fallback);
+  }
+
+  try {
+    const isSw = language === 'sw';
+    const targetLang = isSw ? 'Kiswahili (Swahili)' : 'English';
+    const locParts = [location?.town, location?.address, location?.ward, location?.constituency, location?.county]
+      .filter((x: unknown) => typeof x === 'string' && x.trim())
+      .join(', ');
+
+    const prompt = `You are helping a Kenyan citizen write a clear, detailed civic issue description for FixMyCountry.
+Case Context:
+- Category: ${category || 'Public Infrastructure'}
+- Urgency: ${urgency || 'Medium'}
+- Location: ${locParts || 'Kenya'}
+- Assigned Authority: ${authorityName || 'Responsible County/National Authority'}
+- Working Title: ${title || '(Not entered yet)'}
+- Existing Citizen Notes: ${description || '(None yet — write from context and any attached photo)'}
+
+Write in ${targetLang} and return JSON:
+1. "description": A clear, factual 3-5 sentence description written from the citizen's perspective detailing the exact nature of the issue (including visible details if a photo is attached), affected area/road/facility, practical impact on residents/commuters/safety, and why prompt action by ${authorityName || 'the authority'} is needed. Avoid fake names, dates, or bracketed placeholders.
+2. "suggestedTitle": A concise 5-10 word descriptive title in ${targetLang}.`;
+
+    const parts: any[] = [{ text: prompt }];
+    if (typeof photoBase64 === 'string' && photoBase64.startsWith('data:image')) {
+      const matches = photoBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (matches && matches[1].toLowerCase() !== 'image/svg+xml') {
+        parts.unshift({
+          inlineData: {
+            mimeType: matches[1],
+            data: matches[2]
+          }
+        });
+      }
+    }
+
+    const response = await withAiTimeout(
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          temperature: 0.35,
+          maxOutputTokens: 450,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              description: { type: Type.STRING },
+              suggestedTitle: { type: Type.STRING }
+            },
+            required: ['description', 'suggestedTitle']
+          }
+        }
+      }),
+      6500,
+      'generate-description'
+    );
+
+    const parsed = JSON.parse(response.text || '{}');
     return res.json({
-      confidenceScore: 0.94,
-      detectedIssue: title || description || 'Public Infrastructure Defect',
-      severityRating: 7,
-      urgencyRecommended: 'High',
-      isDuplicateNearby: false,
-      moderationPassed: true,
-      detectedObjects: ['Road surface', 'Public utility'],
-      suggestedCategory: category || 'Pothole',
-      summary: 'Public infrastructure defect verified by FixMyCountry AI engine.'
+      description:
+        typeof parsed.description === 'string' && parsed.description.trim()
+          ? parsed.description.trim()
+          : fallback.description,
+      suggestedTitle:
+        typeof parsed.suggestedTitle === 'string' && parsed.suggestedTitle.trim()
+          ? parsed.suggestedTitle.trim()
+          : fallback.suggestedTitle
     });
+  } catch (err) {
+    console.error('Gemini description gen error:', err);
+    return res.json(fallback);
+  }
+});
+
+apiApp.post('/api/ai/analyze-issue', async (req, res) => {
+  const { title, description, category, photoBase64, county } = req.body;
+
+  const fallbackAnalysis = {
+    confidenceScore: 0.94,
+    detectedIssue: title || description || 'Public Infrastructure Defect',
+    severityRating: 7,
+    urgencyRecommended: 'High',
+    isDuplicateNearby: false,
+    moderationPassed: true,
+    detectedObjects: ['Road surface', 'Public utility'],
+    suggestedCategory: category || 'Pothole',
+    summary: 'Public infrastructure defect verified by FixMyCountry AI engine.'
+  };
+
+  const ai = getAiClient();
+  if (!ai) {
+    return res.json(fallbackAnalysis);
   }
 
   try {
@@ -1744,28 +1918,33 @@ Provide a JSON response with:
       }
     }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
-      contents: { parts },
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            detectedIssue: { type: Type.STRING },
-            confidenceScore: { type: Type.NUMBER },
-            severityRating: { type: Type.INTEGER },
-            urgencyRecommended: { type: Type.STRING },
-            detectedObjects: { type: Type.ARRAY, items: { type: Type.STRING } },
-            suggestedCategory: { type: Type.STRING },
-            summary: { type: Type.STRING },
-            moderationPassed: { type: Type.BOOLEAN }
-          },
-          required: ['detectedIssue', 'confidenceScore', 'severityRating', 'urgencyRecommended', 'suggestedCategory', 'summary']
+    const response = await withAiTimeout(
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          maxOutputTokens: 350,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              detectedIssue: { type: Type.STRING },
+              confidenceScore: { type: Type.NUMBER },
+              severityRating: { type: Type.INTEGER },
+              urgencyRecommended: { type: Type.STRING },
+              detectedObjects: { type: Type.ARRAY, items: { type: Type.STRING } },
+              suggestedCategory: { type: Type.STRING },
+              summary: { type: Type.STRING },
+              moderationPassed: { type: Type.BOOLEAN }
+            },
+            required: ['detectedIssue', 'confidenceScore', 'severityRating', 'urgencyRecommended', 'suggestedCategory', 'summary']
+          }
         }
-      }
-    });
+      }),
+      6500,
+      'analyze-issue'
+    );
 
     const parsed = JSON.parse(response.text || '{}');
     res.json({
@@ -1781,17 +1960,7 @@ Provide a JSON response with:
     });
   } catch (err: any) {
     console.error('Gemini AI analyze error:', err);
-    res.json({
-      confidenceScore: 0.91,
-      detectedIssue: title || 'Public Infrastructure Issue',
-      severityRating: 6,
-      urgencyRecommended: 'Medium',
-      isDuplicateNearby: false,
-      moderationPassed: true,
-      detectedObjects: ['Public utility'],
-      suggestedCategory: category || 'Pothole',
-      summary: 'Verified infrastructure issue ready for processing.'
-    });
+    res.json(fallbackAnalysis);
   }
 });
 
@@ -1803,54 +1972,75 @@ apiApp.post('/api/ai/generate-complaint', async (req, res) => {
   const targetAuthName = authority?.name || 'Responsible Government Authority';
   const targetAuthDept = authority?.department || 'Infrastructure & Public Services Directorate';
 
+  const fallback = buildFallbackComplaintLetters({
+    ref,
+    category,
+    title,
+    description,
+    urgency,
+    location,
+    reporterName,
+    targetAuthName,
+    targetAuthDept
+  });
+
   if (!ai) {
-    return res.json({
-      complaintTextEn: `OFFICIAL CIVIC COMPLAINT\nRef: ${ref}\nDate: ${new Date().toLocaleDateString()}\nTo: The Director General / Managing Director,\n${targetAuthName} (${targetAuthDept})\nCategory: ${category}\nLocation: ${location?.town || 'Kenya'}, ${location?.county || 'County'}\nDescription: ${description}\nRequested Action: Immediate inspection and repair under statutory service charter.`,
-      complaintTextSw: `LALAMIKO RASMI LA URAIA\nKumb: ${ref}\nTarehe: ${new Date().toLocaleDateString()}\nKwa: Mkurugenzi Mkuu / Uongozi Mkuu,\n${targetAuthName} (${targetAuthDept})\nAina: ${category}\nMahali: ${location?.town || 'Kenya'}, ${location?.county || 'County'}\nMaelezo: ${description}\nHatua Inayoombwa: Ukaguzi na matengenezo ya haraka kulingana na sheria.`
-    });
+    return res.json(fallback);
   }
 
   try {
-    const prompt = `You are a formal civic advocate drafting an official government complaint letter for Kenya's public service portal FixMyCountry.
-Details:
-Reference Number: ${ref}
-Target Statutory Authority: ${targetAuthName} (${targetAuthDept})
-Category: ${category}
-Urgency: ${urgency}
-Location: ${location?.town}, ${location?.ward} Ward, ${location?.constituency} Constituency, ${location?.county} County, Kenya. GPS (${location?.latitude}, ${location?.longitude}).
+    const locSummary = [location?.town, location?.ward, location?.constituency, location?.county]
+      .filter(Boolean)
+      .join(', ') || 'Kenya';
+    const prompt = `Draft two concise, ready-to-send official Kenyan civic complaint letters (100-130 words each) in JSON:
+Ref: ${ref} | To: ${targetAuthName} (${targetAuthDept})
+Category: ${category} | Urgency: ${urgency}
+Location: ${locSummary}
 Title: ${title}
 Description: ${description}
 Reporter: ${reporterName || 'Concerned Citizen'}
 
-Generate a JSON object with two fields:
-1. "complaintTextEn": Formal, polite, legally articulated complaint letter in English addressed directly to "${targetAuthName} (${targetAuthDept})" with Reference Number, Location Details, Impact Description, and 2 specific Requested Actions.
-2. "complaintTextSw": The exact equivalent complaint letter professionally translated into Kiswahili (Swahili) with standard Kenyan administrative terminology addressed to "${targetAuthName}".`;
+Return JSON:
+1. "complaintTextEn": Formal, polite English complaint letter addressed to "${targetAuthName}" citing Ref ${ref}, exact location, public impact, and 2 specific requested actions.
+2. "complaintTextSw": Concise Kiswahili equivalent addressed to "${targetAuthName}" using standard Kenyan administrative terms.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            complaintTextEn: { type: Type.STRING },
-            complaintTextSw: { type: Type.STRING }
-          },
-          required: ['complaintTextEn', 'complaintTextSw']
+    const response = await withAiTimeout(
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          temperature: 0.25,
+          maxOutputTokens: 900,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              complaintTextEn: { type: Type.STRING },
+              complaintTextSw: { type: Type.STRING }
+            },
+            required: ['complaintTextEn', 'complaintTextSw']
+          }
         }
-      }
-    });
+      }),
+      6500,
+      'generate-complaint'
+    );
 
     const parsed = JSON.parse(response.text || '{}');
-    res.json(parsed);
+    res.json({
+      complaintTextEn:
+        typeof parsed.complaintTextEn === 'string' && parsed.complaintTextEn.trim()
+          ? parsed.complaintTextEn.trim()
+          : fallback.complaintTextEn,
+      complaintTextSw:
+        typeof parsed.complaintTextSw === 'string' && parsed.complaintTextSw.trim()
+          ? parsed.complaintTextSw.trim()
+          : fallback.complaintTextSw
+    });
   } catch (err) {
     console.error('Gemini complaint gen error:', err);
-    res.json({
-      complaintTextEn: `OFFICIAL CIVIC COMPLAINT\nRef: ${ref}\nDate: ${new Date().toLocaleDateString()}\nCategory: ${category}\nLocation: ${location?.town}, ${location?.county}\nDescription: ${description}\nRequested Action: Immediate inspection and repair by responsible authority.`,
-      complaintTextSw: `LALAMIKO RASMI LA URAIA\nKumb: ${ref}\nTarehe: ${new Date().toLocaleDateString()}\nAina: ${category}\nMahali: ${location?.town}, ${location?.county}\nMaelezo: ${description}\nHatua Inayoombwa: Ukaguzi na matengenezo ya haraka na mamlaka husika.`
-    });
+    res.json(fallback);
   }
 });
 

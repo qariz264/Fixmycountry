@@ -11,7 +11,8 @@ import {
   Navigation,
   Compass,
   Check,
-  User
+  User,
+  Sparkles
 } from 'lucide-react';
 import { IssueCategory, UrgencyLevel, IssueReport, AuthorityInfo, UserProfile } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
@@ -135,6 +136,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   };
 
   // AI Analysis & Submission State
+  const [generatingDescription, setGeneratingDescription] = useState(false);
   const [analyzingAi, setAnalyzingAi] = useState(false);
   const [aiAnalysisResult, setAiAnalysisResult] = useState<any | null>(null);
   const [complaintPreview, setComplaintPreview] = useState<{ en: string; sw: string } | null>(null);
@@ -236,67 +238,145 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     setPhotoInput('');
   };
 
-  // Run AI Analysis & Complaint Synthesis
-  const handleRunAiAnalysis = async () => {
-    const trimmedTitle = title.trim();
-    const trimmedDesc = description.trim();
-    if (!trimmedTitle || !trimmedDesc) {
+  // Generate detailed description from category, title, location, notes & photo
+  const handleGenerateDescription = async () => {
+    if (generatingDescription) return;
+    setSubmitError(null);
+    setGeneratingDescription(true);
+    try {
+      const res = await fetch('/api/ai/generate-description', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title.trim(),
+          description: description.trim(),
+          category,
+          urgency,
+          location: {
+            county,
+            constituency: constituency.trim(),
+            ward: ward.trim(),
+            town: town.trim() || pinnedLocationLabel,
+            address: address.trim() || pinnedLocationLabel
+          },
+          authorityName: activeAuthority.name,
+          photoBase64: photos[0],
+          language
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.description) {
+        throw new Error(data?.error || 'Unable to generate description right now.');
+      }
+      setDescription(data.description);
+      if (title.trim().length < 4 && data.suggestedTitle) {
+        setTitle(data.suggestedTitle);
+      }
+    } catch (err: any) {
       setSubmitError(
-        language === 'sw'
-          ? 'Tafadhali jaza kichwa cha tatizo na maelezo kamili kwanza.'
-          : 'Please enter both an issue title and detailed description before running analysis.'
+        err?.message ||
+          (language === 'sw'
+            ? 'Imeshindwa kutengeneza maelezo. Tafadhali andika maelezo mafupi.'
+            : 'Unable to generate description right now. Please type a brief description.')
       );
-      return;
+    } finally {
+      setGeneratingDescription(false);
     }
+  };
+
+  // Run fast Formal Complaint Synthesis (no sequential analyze-issue blocking)
+  const handleRunAiAnalysis = async () => {
+    if (analyzingAi) return;
+    let workingTitle = title.trim();
+    let workingDesc = description.trim();
 
     setSubmitError(null);
     setAnalyzingAi(true);
     try {
-      // 1. Analyze issue
-      const analyzeRes = await fetch('/api/ai/analyze-issue', {
+      // Auto-fill description (and title if empty) first if the user hasn't written one yet
+      if (!workingDesc) {
+        const descRes = await fetch('/api/ai/generate-description', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: workingTitle,
+            description: '',
+            category,
+            urgency,
+            location: {
+              county,
+              constituency: constituency.trim(),
+              ward: ward.trim(),
+              town: town.trim() || pinnedLocationLabel,
+              address: address.trim() || pinnedLocationLabel
+            },
+            authorityName: activeAuthority.name,
+            photoBase64: photos[0],
+            language
+          })
+        });
+        const descData = await descRes.json().catch(() => null);
+        if (descData?.description) {
+          workingDesc = descData.description;
+          setDescription(workingDesc);
+        }
+        if (!workingTitle && descData?.suggestedTitle) {
+          workingTitle = descData.suggestedTitle;
+          setTitle(workingTitle);
+        }
+      }
+
+      if (!workingTitle) {
+        workingTitle = `${category} issue in ${town.trim() || pinnedLocationLabel || county}`;
+        setTitle(workingTitle);
+      }
+
+      // Run complaint generation immediately and issue analysis concurrently without blocking the draft
+      const complaintPromise = fetch('/api/ai/generate-complaint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: trimmedTitle,
-          description: trimmedDesc,
           category,
-          county,
-          photoBase64: photos[0]
-        })
-      });
-      const aiData = await analyzeRes.json();
-      setAiAnalysisResult(aiData);
-
-      if (aiData.suggestedCategory && categoriesList.includes(aiData.suggestedCategory)) {
-        setCategory(aiData.suggestedCategory);
-      }
-      if (aiData.urgencyRecommended) {
-        setUrgency(aiData.urgencyRecommended);
-      }
-
-      // 2. Synthesize complaint
-      const complaintRes = await fetch('/api/ai/generate-complaint', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          category: aiData.suggestedCategory || category,
-          title: trimmedTitle,
-          description: trimmedDesc,
+          title: workingTitle,
+          description: workingDesc,
           location: { county, constituency, ward, town, latitude: latitude ?? 0, longitude: longitude ?? 0 },
-          urgency: aiData.urgencyRecommended || urgency,
+          urgency,
           reporterName: isAnonymous
             ? 'Anonymous Citizen'
             : (currentUser?.name || customReporterName.trim() || 'Citizen Reporter'),
           authority: activeAuthority
         })
-      });
-      const complaintData = await complaintRes.json();
+      }).then((r) => r.json());
+
+      fetch('/api/ai/analyze-issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: workingTitle,
+          description: workingDesc,
+          category,
+          county,
+          photoBase64: photos[0]
+        })
+      })
+        .then((r) => r.json())
+        .then((aiData) => {
+          if (aiData) setAiAnalysisResult(aiData);
+        })
+        .catch(() => {});
+
+      const complaintData = await complaintPromise;
       setComplaintPreview({
         en: complaintData.complaintTextEn,
         sw: complaintData.complaintTextSw
       });
     } catch (err) {
       console.error('AI analysis error:', err);
+      setSubmitError(
+        language === 'sw'
+          ? 'Imeshindwa kuandaa barua rasmi kwa sasa. Jaribu tena.'
+          : 'Unable to draft the formal letter right now. Please try again.'
+      );
     } finally {
       setAnalyzingAi(false);
     }
@@ -792,14 +872,33 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {language === 'sw' ? 'Maelezo kamili' : 'Description'}
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  {language === 'sw' ? 'Maelezo kamili' : 'Description'}
+                </label>
+                <button
+                  type="button"
+                  onClick={handleGenerateDescription}
+                  disabled={generatingDescription}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-teal-800 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                >
+                  {generatingDescription ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3 text-teal-600" />
+                  )}
+                  <span>
+                    {generatingDescription
+                      ? (language === 'sw' ? 'Inaandika...' : 'Generating...')
+                      : (language === 'sw' ? 'Tengeneza maelezo kwa AI' : 'Generate detailed description')}
+                  </span>
+                </button>
+              </div>
               <textarea
-                rows={3}
+                rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe the exact problem, duration, and impact on residents..."
+                placeholder="Describe the exact problem, duration, and impact — or click Generate detailed description above..."
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
                 required
               />

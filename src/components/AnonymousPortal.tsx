@@ -58,6 +58,7 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
   const [uploadedMedia, setUploadedMedia] = useState<string[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [urgency, setUrgency] = useState<'High' | 'Critical'>('Critical');
+  const [generatingDescription, setGeneratingDescription] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [portalError, setPortalError] = useState<string | null>(null);
   const [submittedResult, setSubmittedResult] = useState<any | null>(null);
@@ -126,6 +127,51 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
       setCategory('Sexual Assault & GBV');
     } else {
       setCategory('Corruption & Graft');
+    }
+  };
+
+  // Generate detailed statement from case context
+  const handleGenerateDescription = async () => {
+    if (generatingDescription) return;
+    setPortalError(null);
+    setGeneratingDescription(true);
+    try {
+      const res = await fetch('/api/ai/generate-description', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title.trim(),
+          description: description.trim(),
+          category,
+          urgency,
+          location: {
+            county,
+            town: town.trim() || `${county} Region`
+          },
+          authorityName:
+            reportMode === 'sensitive'
+              ? 'DCI Gender & Protection Desk / Childline Kenya'
+              : 'Ethics and Anti-Corruption Commission (EACC)',
+          language
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.description) {
+        throw new Error(data?.error || 'Unable to generate detailed statement.');
+      }
+      setDescription(data.description);
+      if (title.trim().length < 4 && data.suggestedTitle) {
+        setTitle(data.suggestedTitle);
+      }
+    } catch (err: any) {
+      setPortalError(
+        err?.message ||
+          (isSw
+            ? 'Imeshindwa kutengeneza maelezo. Tafadhali andika maelezo ya kisa.'
+            : 'Unable to generate description right now. Please enter the case details manually.')
+      );
+    } finally {
+      setGeneratingDescription(false);
     }
   };
 
@@ -542,9 +588,28 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
 
               {/* Full Statement Description */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  {isSw ? 'Maelezo Kamili ya Kisa' : 'Detailed Confidential Statement'}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    {isSw ? 'Maelezo Kamili ya Kisa' : 'Detailed Confidential Statement'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleGenerateDescription}
+                    disabled={generatingDescription}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-teal-800 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                  >
+                    {generatingDescription ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3 text-teal-600" />
+                    )}
+                    <span>
+                      {generatingDescription
+                        ? (isSw ? 'Inaandika...' : 'Generating...')
+                        : (isSw ? 'Tengeneza maelezo kwa AI' : 'Generate detailed description')}
+                    </span>
+                  </button>
+                </div>
                 <textarea
                   required
                   rows={4}
@@ -552,8 +617,8 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder={
                     reportMode === 'sensitive'
-                      ? 'Provide facts, date, time, and relevant details. Your identity is 100% protected and encrypted.'
-                      : 'Provide evidence, involved officials/offices, dates, and amounts if known. Your name will be completely redacted.'
+                      ? 'Provide facts, date, time, and relevant details — or click Generate detailed description above.'
+                      : 'Provide evidence, involved officials/offices, dates, and amounts if known — or click Generate detailed description above.'
                   }
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-xs"
                 />
