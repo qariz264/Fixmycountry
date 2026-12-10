@@ -1887,6 +1887,77 @@ async function withAiTimeout<T>(promise: Promise<T>, timeoutMs: number, label: s
   }
 }
 
+const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
+const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+
+function isRetryableGeminiError(err: any): boolean {
+  const status = Number(err?.status ?? err?.code ?? 0);
+  if ([404, 429, 500, 502, 503, 504].includes(status)) return true;
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('404') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('not found') ||
+    msg.includes('timed out')
+  );
+}
+
+function formatFriendlyAiError(err: any, fallbackText: string): string {
+  const rawMsg = String(err?.message || '').trim();
+  const lower = rawMsg.toLowerCase();
+  if (
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('429')
+  ) {
+    return 'Fixy AI is experiencing high demand right now. Please try again in a moment.';
+  }
+  if (lower.includes('api_key') || lower.includes('permission') || lower.includes('403') || lower.includes('401')) {
+    return 'AI service is temporarily unavailable. Please try again shortly.';
+  }
+  if (!rawMsg || rawMsg.startsWith('{') || rawMsg.startsWith('[')) {
+    return fallbackText;
+  }
+  return rawMsg.length > 220 ? fallbackText : rawMsg;
+}
+
+async function generateContentWithModelFallback(
+  ai: GoogleGenAI,
+  buildRequest: (model: string) => any,
+  timeoutMs: number,
+  label: string
+) {
+  const models = [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_PRIMARY_MODEL];
+  let lastErr: any = null;
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    try {
+      return await withAiTimeout(
+        ai.models.generateContent(buildRequest(model)),
+        timeoutMs,
+        `${label}:${model}`
+      );
+    } catch (err: any) {
+      lastErr = err;
+      if (!isRetryableGeminiError(err) || i === models.length - 1) {
+        throw err;
+      }
+      if (i === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 function buildFallbackDetailedDescription(input: {
   title?: string;
   description?: string;
@@ -2415,10 +2486,40 @@ apiApp.post('/api/ai/generate-description', async (req, res) => {
     language
   } = req.body || {};
 
+  const isSw = language === 'sw';
+  const cleanTitle = typeof title === 'string' ? title.trim() : '';
+  const cleanCategory = typeof category === 'string' ? category.trim() : '';
+  const hasGps =
+    Number.isFinite(Number(location?.latitude)) &&
+    Number.isFinite(Number(location?.longitude)) &&
+    (Math.abs(Number(location?.latitude)) > 0.001 || Math.abs(Number(location?.longitude)) > 0.001);
+
+  const locParts = Array.from(
+    new Set(
+      [
+        location?.address,
+        location?.town,
+        location?.ward,
+        location?.constituency,
+        location?.county ? `${location.county} County` : ''
+      ]
+        .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x) => x.trim())
+    )
+  ).join(', ');
+
+  if (!cleanCategory || cleanTitle.length < 3 || (!locParts && !hasGps)) {
+    return res.status(400).json({
+      error: isSw
+        ? 'Tafadhali chagua aina ya tatizo, weka eneo halisi, na andika kichwa cha tatizo kwanza kabla ya kutengeneza maelezo.'
+        : 'Please select a category, enter a location, and enter an issue title before generating a description.'
+    });
+  }
+
   const fallback = buildFallbackDetailedDescription({
-    title,
+    title: cleanTitle,
     description,
-    category,
+    category: cleanCategory,
     urgency,
     location,
     authorityName,
@@ -2427,36 +2528,32 @@ apiApp.post('/api/ai/generate-description', async (req, res) => {
 
   const ai = getAiClient();
   if (!ai) {
-    return res.json(fallback);
+    return res.json({ description: fallback.description });
   }
 
   try {
-    const isSw = language === 'sw';
     const targetLang = isSw ? 'Kiswahili (Swahili)' : 'English';
-    const locParts = Array.from(
-      new Set(
-        [location?.address, location?.town, location?.ward, location?.constituency, location?.county ? `${location.county} County` : '']
-          .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
-          .map((x) => x.trim())
-      )
-    ).join(', ');
+    const gpsNote = hasGps
+      ? ` (GPS: ${Number(location.latitude).toFixed(5)}, ${Number(location.longitude).toFixed(5)})`
+      : '';
+    const exactLoc = `${locParts || 'Reported Kenyan site'}${gpsNote}`;
 
-    const prompt = `You are helping a Kenyan citizen write a strictly factual, detailed civic issue description for FixMyCountry.
-Case Context:
-- Category: ${category || 'Public Infrastructure'}
+    const prompt = `You are helping a Kenyan citizen write ONLY a strictly factual, detailed civic issue description for FixMyCountry based on what they already entered.
+Citizen Inputs:
+- Category: ${cleanCategory}
 - Urgency: ${urgency || 'Medium'}
-- Exact Reported Location: ${locParts || '(No specific location entered yet — do not invent one)'}
+- Exact Entered Location: ${exactLoc}
+- Entered Issue Title: ${cleanTitle}
 - Assigned Directory / Authority: ${authorityName || 'Responsible County/National Authority'}
-- Working Title: ${title || '(Not entered yet)'}
-- Citizen Notes: ${description || '(None yet — write strictly from attached photo & context)'}
+- Optional Citizen Notes: ${typeof description === 'string' && description.trim() ? description.trim() : '(None yet)'}
 
 CRITICAL RULES:
-- Describe ONLY the exact reported issue (${category}) and cite ONLY the exact location above (${locParts || 'unspecified location'}). Never invent street names, landmarks, or unrelated defects.
-- Tailor the request directly to ${authorityName || 'the assigned directory'}.
+- Generate ONLY the description field for THIS exact title ("${cleanTitle}"), THIS exact category ("${cleanCategory}"), and THIS exact location ("${exactLoc}").
+- NEVER invent street names, landmarks, or unrelated problems not implied by the title, category, location, or optional photo.
+- Address the remediation request specifically to ${authorityName || 'the assigned directory'}.
 
-Write in ${targetLang} and return JSON:
-1. "description": A clear, factual 3-4 sentence description written from the citizen's perspective detailing the exact issue, the exact location, practical public/safety impact, and urgent remediation needed by ${authorityName || 'the authority'}. No placeholders or fabricated names.
-2. "suggestedTitle": A concise 5-10 word descriptive title in ${targetLang}.`;
+Write in ${targetLang} and return JSON with one field:
+- "description": A clear, factual 3-4 sentence description written from the citizen's perspective expanding on "${cleanTitle}" (${cleanCategory}) at ${exactLoc}, practical public/safety impact, and prompt action needed from ${authorityName || 'the authority'}. No placeholders or fabricated names.`;
 
     const parts: any[] = [{ text: prompt }];
     if (typeof photoBase64 === 'string' && photoBase64.startsWith('data:image')) {
@@ -2471,9 +2568,10 @@ Write in ${targetLang} and return JSON:
       }
     }
 
-    const response = await withAiTimeout(
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+    const response = await generateContentWithModelFallback(
+      ai,
+      (model) => ({
+        model,
         contents: { parts },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -2483,14 +2581,13 @@ Write in ${targetLang} and return JSON:
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              description: { type: Type.STRING },
-              suggestedTitle: { type: Type.STRING }
+              description: { type: Type.STRING }
             },
-            required: ['description', 'suggestedTitle']
+            required: ['description']
           }
         }
       }),
-      6500,
+      7000,
       'generate-description'
     );
 
@@ -2499,15 +2596,11 @@ Write in ${targetLang} and return JSON:
       description:
         typeof parsed.description === 'string' && parsed.description.trim()
           ? parsed.description.trim()
-          : fallback.description,
-      suggestedTitle:
-        typeof parsed.suggestedTitle === 'string' && parsed.suggestedTitle.trim()
-          ? parsed.suggestedTitle.trim()
-          : fallback.suggestedTitle
+          : fallback.description
     });
   } catch (err) {
     console.error('Gemini description gen error:', err);
-    return res.json(fallback);
+    return res.json({ description: fallback.description });
   }
 });
 
@@ -2562,9 +2655,10 @@ Provide a JSON response with:
       }
     }
 
-    const response = await withAiTimeout(
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+    const response = await generateContentWithModelFallback(
+      ai,
+      (model) => ({
+        model,
         contents: { parts },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -2686,9 +2780,10 @@ Return JSON:
 1. "complaintTextEn": Formal English letter addressed directly to "${targetAuthName}" citing Ref ${ref}, exact location "${resolvedLocSummary}${gpsTag}", the reported case details, and 2 actions specific to ${targetAuthName}'s mandate.
 2. "complaintTextSw": Concise Kiswahili equivalent addressed directly to "${targetAuthName}" citing Kumb ${ref} and the exact location.`;
 
-    const response = await withAiTimeout(
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+    const response = await generateContentWithModelFallback(
+      ai,
+      (model) => ({
+        model,
         contents: prompt,
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -2828,40 +2923,46 @@ apiApp.post('/api/ai/assistant/stream', async (req, res) => {
   }
 
   try {
-    let stream;
-    try {
-      stream = await ai.models.generateContentStream({
-        model: 'gemini-3.1-flash-lite',
-        contents,
-        config: {
-          systemInstruction: buildFixySystemInstruction(context),
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
-        }
-      });
-    } catch (primaryErr: any) {
-      const msg = String(primaryErr?.message || '');
-      if (msg.includes('404') || msg.toLowerCase().includes('not found') || primaryErr?.status === 404) {
-        stream = await ai.models.generateContentStream({
-          model: 'gemini-4-hydrogen',
+    const modelsToTry = [GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_PRIMARY_MODEL];
+    let fullReply = '';
+    let lastErr: any = null;
+
+    for (let i = 0; i < modelsToTry.length; i++) {
+      if (clientClosed || res.writableEnded) break;
+      const model = modelsToTry[i];
+      try {
+        const stream = await ai.models.generateContentStream({
+          model,
           contents,
           config: {
             systemInstruction: buildFixySystemInstruction(context),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
           }
         });
-      } else {
-        throw primaryErr;
+
+        for await (const chunk of stream) {
+          if (clientClosed || res.writableEnded) break;
+          const text = chunk.text;
+          if (text) {
+            fullReply += text;
+            res.write(`data: ${JSON.stringify({ chunk: text })}\n\n`);
+          }
+        }
+        lastErr = null;
+        break;
+      } catch (attemptErr: any) {
+        lastErr = attemptErr;
+        if (fullReply.trim().length > 0 || !isRetryableGeminiError(attemptErr) || i === modelsToTry.length - 1) {
+          throw attemptErr;
+        }
+        if (i === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+        }
       }
     }
 
-    let fullReply = '';
-    for await (const chunk of stream) {
-      if (clientClosed || res.writableEnded) break;
-      const text = chunk.text;
-      if (text) {
-        fullReply += text;
-        res.write(`data: ${JSON.stringify({ chunk: text })}\n\n`);
-      }
+    if (lastErr && !fullReply.trim()) {
+      throw lastErr;
     }
 
     if (isSingleTurn && fullReply.trim()) {
@@ -2875,7 +2976,8 @@ apiApp.post('/api/ai/assistant/stream', async (req, res) => {
   } catch (err: any) {
     console.error('Gemini AI assistant stream error:', err);
     if (!clientClosed && !res.writableEnded) {
-      res.write(`data: ${JSON.stringify({ error: err?.message || 'Unable to reach Fixy AI service right now.' })}\n\n`);
+      const friendlyErr = formatFriendlyAiError(err, 'Unable to reach Fixy AI service right now. Please try again.');
+      res.write(`data: ${JSON.stringify({ error: friendlyErr })}\n\n`);
       res.write('data: [DONE]\n\n');
       res.end();
     }
@@ -2907,31 +3009,19 @@ apiApp.post('/api/ai/assistant', async (req, res) => {
   }
 
   try {
-    let response;
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
+    const response = await generateContentWithModelFallback(
+      ai,
+      (model) => ({
+        model,
         contents,
         config: {
           systemInstruction: buildFixySystemInstruction(context),
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }
         }
-      });
-    } catch (primaryErr: any) {
-      const msg = String(primaryErr?.message || '');
-      if (msg.includes('404') || msg.toLowerCase().includes('not found') || primaryErr?.status === 404) {
-        response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents,
-          config: {
-            systemInstruction: buildFixySystemInstruction(context),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
-          }
-        });
-      } else {
-        throw primaryErr;
-      }
-    }
+      }),
+      15000,
+      'assistant'
+    );
 
     const reply = response.text || 'Jambo! I am here to help you with civic issues across Kenya.';
     if (isSingleTurn && response.text) {
@@ -2940,8 +3030,8 @@ apiApp.post('/api/ai/assistant', async (req, res) => {
     res.json({ reply });
   } catch (err: any) {
     console.error('Gemini AI assistant error:', err);
-    res.status(502).json({
-      error: err?.message || 'Failed to generate response from Fixy AI.'
+    res.status(503).json({
+      error: formatFriendlyAiError(err, 'Fixy AI is experiencing high demand right now. Please try again in a moment.')
     });
   }
 });
@@ -3052,33 +3142,20 @@ Respond ONLY with JSON matching the schema:
       required: ['verified', 'confidence', 'observedState', 'reason']
     };
 
-    let response;
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
+    const response = await generateContentWithModelFallback(
+      ai,
+      (model) => ({
+        model,
         contents: { parts },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           responseMimeType: 'application/json',
           responseSchema: schema
         }
-      });
-    } catch (primaryErr: any) {
-      const msg = String(primaryErr?.message || '');
-      if (msg.includes('404') || msg.toLowerCase().includes('not found') || primaryErr?.status === 404) {
-        response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts },
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: schema
-          }
-        });
-      } else {
-        throw primaryErr;
-      }
-    }
+      }),
+      15000,
+      'verify-resolution'
+    );
 
     const parsed = JSON.parse(response.text || '{}');
     const rawConfidence = Number(parsed.confidence);
@@ -3109,9 +3186,9 @@ Respond ONLY with JSON matching the schema:
     });
   } catch (err: any) {
     console.error('Gemini AI verify-resolution error:', err);
-    return res.status(502).json({
+    return res.status(503).json({
       verified: false,
-      error: err?.message || 'Unable to verify the resolution photo right now. Please try again.'
+      error: formatFriendlyAiError(err, 'Unable to verify the resolution photo right now. Please try again.')
     });
   }
 });

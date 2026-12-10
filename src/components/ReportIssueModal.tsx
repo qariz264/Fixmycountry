@@ -69,7 +69,6 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   const [selectedAuthorityId, setSelectedAuthorityId] = useState<string>('');
   const [showAuthorityPicker, setShowAuthorityPicker] = useState(false);
   const [authoritySearchFilter, setAuthoritySearchFilter] = useState('');
-  const [categoryLockedByUser, setCategoryLockedByUser] = useState(false);
 
   const isRoadCategory = category === 'Roads' || category === 'Pothole' || category === 'Broken Traffic Lights';
 
@@ -79,7 +78,6 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
 
   const handleCategoryChange = (newCat: IssueCategory) => {
     setCategory(newCat);
-    setCategoryLockedByUser(true);
     setSelectedAuthorityId(''); // Reset manual override to automatically match the correct statutory authority
     setRoadJurisdiction('auto');
   };
@@ -147,7 +145,6 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
 
   // AI Analysis & Submission State
   const [generatingDescription, setGeneratingDescription] = useState(false);
-  const [generatingFullReport, setGeneratingFullReport] = useState(false);
   const [exifMetadataNote, setExifMetadataNote] = useState<string | null>(null);
   const [analyzingAi, setAnalyzingAi] = useState(false);
   const [aiAnalysisResult, setAiAnalysisResult] = useState<any | null>(null);
@@ -308,120 +305,17 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     );
   };
 
-  // Generate full report (category, urgency, title, description, authority routing & complaint letter) from uploaded photo(s) + exact location
-  const handleGenerateReportFromMedia = async (
-    overridePhotos?: string[],
-    overrideLocation?: {
-      county?: string;
-      constituency?: string;
-      ward?: string;
-      town?: string;
-      address?: string;
-      latitude?: number | null;
-      longitude?: number | null;
-      confirmed?: boolean;
-    }
-  ) => {
-    if (generatingFullReport) return;
-    const activePhotos = overridePhotos ?? photos;
-    const typedSearch = locationSearchQuery.trim();
-    const locCounty = overrideLocation?.county || county;
-    const locConstituency = overrideLocation?.constituency ?? constituency.trim();
-    const locWard = overrideLocation?.ward ?? ward.trim();
-    const locTown = overrideLocation?.town ?? (town.trim() || pinnedLocationLabel || typedSearch);
-    const locAddress = overrideLocation?.address ?? (address.trim() || pinnedLocationLabel || typedSearch);
-    const locLat = overrideLocation?.latitude !== undefined ? overrideLocation.latitude : latitude;
-    const locLng = overrideLocation?.longitude !== undefined ? overrideLocation.longitude : longitude;
-    const hasConfirmedLoc =
-      overrideLocation?.confirmed ??
-      (locationConfirmed ||
-        Boolean(locAddress || locTown || locWard || locConstituency || (locLat !== null && locLng !== null)));
-
-    setSubmitError(null);
-    setGeneratingFullReport(true);
-    try {
-      const inspectionPhotos = await prepareAiInspectionPhotos(activePhotos);
-      const res = await fetch('/api/ai/generate-report', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          photos: inspectionPhotos,
-          location: {
-            county: locCounty,
-            constituency: locConstituency,
-            ward: locWard,
-            town: locTown,
-            address: locAddress,
-            latitude: locLat ?? undefined,
-            longitude: locLng ?? undefined
-          },
-          locationConfirmed: hasConfirmedLoc,
-          categoryWasManuallySelected: categoryLockedByUser,
-          authorityOverrideId: selectedAuthorityId || undefined,
-          existingTitle: title.trim(),
-          existingDescription: description.trim(),
-          existingCategory: categoryLockedByUser ? category : undefined,
-          existingUrgency: urgency,
-          reporterName: isAnonymous
-            ? 'Anonymous Citizen'
-            : (currentUser?.name || customReporterName.trim() || 'Citizen Reporter'),
-          language
-        })
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data?.description) {
-        throw new Error(data?.error || 'Unable to generate report from image and location right now.');
-      }
-
-      if (data.category && categoriesList.includes(data.category as IssueCategory)) {
-        setCategory(data.category as IssueCategory);
-      }
-      if (!selectedAuthorityId) {
-        if (
-          data.roadJurisdiction &&
-          ['kenha', 'kura', 'kerra', 'county'].includes(data.roadJurisdiction)
-        ) {
-          setRoadJurisdiction(data.roadJurisdiction);
-        } else {
-          setRoadJurisdiction('auto');
-        }
-      }
-      if (data.urgency && ['Low', 'Medium', 'High', 'Critical'].includes(data.urgency)) {
-        setUrgency(data.urgency as UrgencyLevel);
-      }
-      if (data.title) {
-        setTitle(data.title);
-      }
-      setDescription(data.description);
-      setAiAnalysisResult({
-        confidenceScore: 0.94,
-        detectedIssue: data.title || data.category,
-        severityRating: data.urgency === 'Critical' ? 9 : data.urgency === 'High' ? 8 : 6,
-        urgencyRecommended: data.urgency || urgency,
-        isDuplicateNearby: false,
-        moderationPassed: true,
-        detectedObjects: Array.isArray(data.detectedObjects) ? data.detectedObjects : [data.category || category],
-        suggestedCategory: data.category || category,
-        summary: data.summary || data.detectedLocationHint || 'Report generated from uploaded image and location.'
-      });
-      if (data.complaintTextEn && data.complaintTextSw) {
-        setComplaintPreview({
-          en: data.complaintTextEn,
-          sw: data.complaintTextSw
-        });
-      }
-    } catch (err: any) {
-      setSubmitError(
-        err?.message ||
-          (language === 'sw'
-            ? 'Imeshindwa kutengeneza ripoti kutoka kwa picha na eneo. Tafadhali jaza maelezo mwenyewe.'
-            : 'Unable to generate full report from photo and location right now. Please enter details manually.')
-      );
-    } finally {
-      setGeneratingFullReport(false);
-    }
-  };
+  const hasLocationEntered = Boolean(
+    locationConfirmed ||
+      town.trim() ||
+      address.trim() ||
+      ward.trim() ||
+      constituency.trim() ||
+      pinnedLocationLabel.trim() ||
+      locationSearchQuery.trim() ||
+      (latitude !== null && longitude !== null)
+  );
+  const canGenerateDescription = Boolean(category && title.trim().length >= 3 && hasLocationEntered);
 
   // Add media file from device: extract EXIF GPS from raw file BEFORE compression strips metadata
   const handleDeviceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -464,20 +358,8 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
         const updatedPhotos = [...photos, ...newlyCompressed].slice(0, 4);
         setPhotos(updatedPhotos);
 
-        let resolvedGeo:
-          | {
-              county: string;
-              constituency: string;
-              ward: string;
-              town: string;
-              address: string;
-              latitude: number;
-              longitude: number;
-            }
-          | undefined;
-
         if (extractedExifCoords) {
-          resolvedGeo = await reverseGeocodeCoordinates(
+          await reverseGeocodeCoordinates(
             extractedExifCoords.latitude,
             extractedExifCoords.longitude,
             'exif'
@@ -488,11 +370,6 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
               ? 'Picha haina majira ya GPS kwenye metadata (programu kama WhatsApp hufuta EXIF). Tafuta eneo au tumia GPS hapa chini.'
               : 'No GPS coordinates found in photo metadata (messaging apps often strip EXIF). Search a location or click Use current GPS below.'
           );
-        }
-
-        // Automatically draft the report on first photo upload when title & description are still blank
-        if (!title.trim() && !description.trim()) {
-          void handleGenerateReportFromMedia(updatedPhotos, resolvedGeo);
         }
       }
     } finally {
@@ -518,29 +395,42 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     setPhotoInput('');
   };
 
-  // Generate detailed description from category, title, location, notes & photo
+  // Generate ONLY detailed description AFTER user has entered category, location, and title
   const handleGenerateDescription = async () => {
     if (generatingDescription) return;
+    const cleanTitle = title.trim();
+    const effectiveTown = town.trim() || pinnedLocationLabel || locationSearchQuery.trim();
+    const effectiveAddress = address.trim() || pinnedLocationLabel || locationSearchQuery.trim();
+
+    if (!category || !hasLocationEntered || cleanTitle.length < 3) {
+      setSubmitError(
+        language === 'sw'
+          ? 'Tafadhali chagua aina ya tatizo, weka eneo, na uandike kichwa cha tatizo kwanza kabla ya kutengeneza maelezo.'
+          : 'Please select the category, enter the location, and enter an issue title first before generating the description.'
+      );
+      return;
+    }
+
     setSubmitError(null);
     setGeneratingDescription(true);
     try {
       const inspectionPhotos = await prepareAiInspectionPhotos(photos);
-      const effectiveTown = town.trim() || pinnedLocationLabel || locationSearchQuery.trim();
-      const effectiveAddress = address.trim() || pinnedLocationLabel || locationSearchQuery.trim();
       const res = await fetch('/api/ai/generate-description', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: title.trim(),
+          title: cleanTitle,
           description: description.trim(),
           category,
           urgency,
           location: {
-            county: locationConfirmed || effectiveTown || effectiveAddress ? county : '',
+            county,
             constituency: constituency.trim(),
             ward: ward.trim(),
             town: effectiveTown,
-            address: effectiveAddress
+            address: effectiveAddress,
+            latitude: latitude ?? undefined,
+            longitude: longitude ?? undefined
           },
           authorityName: activeAuthority.name,
           photoBase64: inspectionPhotos[0],
@@ -552,9 +442,6 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
         throw new Error(data?.error || 'Unable to generate description right now.');
       }
       setDescription(data.description);
-      if (title.trim().length < 4 && data.suggestedTitle) {
-        setTitle(data.suggestedTitle);
-      }
     } catch (err: any) {
       setSubmitError(
         err?.message ||
@@ -567,20 +454,29 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     }
   };
 
-  // Run fast Formal Complaint Synthesis (no sequential analyze-issue blocking)
+  // Run fast Formal Complaint Synthesis using entered category, location, title, and description
   const handleRunAiAnalysis = async () => {
     if (analyzingAi) return;
-    let workingTitle = title.trim();
+    const workingTitle = title.trim();
     let workingDesc = description.trim();
     const effectiveTown = town.trim() || pinnedLocationLabel || locationSearchQuery.trim();
     const effectiveAddress = address.trim() || pinnedLocationLabel || locationSearchQuery.trim();
+
+    if (!category || !hasLocationEntered || workingTitle.length < 3) {
+      setSubmitError(
+        language === 'sw'
+          ? 'Tafadhali chagua aina ya tatizo, weka eneo, na uandike kichwa cha tatizo kwanza.'
+          : 'Please select the category, enter the location, and enter an issue title first.'
+      );
+      return;
+    }
 
     setSubmitError(null);
     setAnalyzingAi(true);
     try {
       const inspectionPhotos = await prepareAiInspectionPhotos(photos);
 
-      // Auto-fill description (and title if empty) first if the user hasn't written one yet
+      // Generate only description first if the user hasn't written one yet
       if (!workingDesc) {
         const descRes = await fetch('/api/ai/generate-description', {
           method: 'POST',
@@ -591,11 +487,13 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
             category,
             urgency,
             location: {
-              county: locationConfirmed || effectiveTown || effectiveAddress ? county : '',
+              county,
               constituency: constituency.trim(),
               ward: ward.trim(),
               town: effectiveTown,
-              address: effectiveAddress
+              address: effectiveAddress,
+              latitude: latitude ?? undefined,
+              longitude: longitude ?? undefined
             },
             authorityName: activeAuthority.name,
             photoBase64: inspectionPhotos[0],
@@ -607,15 +505,6 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
           workingDesc = descData.description;
           setDescription(workingDesc);
         }
-        if (!workingTitle && descData?.suggestedTitle) {
-          workingTitle = descData.suggestedTitle;
-          setTitle(workingTitle);
-        }
-      }
-
-      if (!workingTitle) {
-        workingTitle = `${category} issue in ${effectiveTown || county}`;
-        setTitle(workingTitle);
       }
 
       // Run complaint generation immediately and issue analysis concurrently without blocking the draft
@@ -768,7 +657,6 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       setLocationSearchQuery('');
       setExifMetadataNote(null);
       setGpsStatusMessage(null);
-      setCategoryLockedByUser(false);
       setLocationConfirmed(false);
       onClose();
     } catch (err: any) {
@@ -918,41 +806,6 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
               }`}>
                 <MapPin className={`w-3.5 h-3.5 shrink-0 ${latitude !== null && longitude !== null ? 'text-teal-700' : 'text-slate-400'}`} />
                 <span>{exifMetadataNote}</span>
-              </div>
-            )}
-
-            {(photos.length > 0 || Boolean(pinnedLocationLabel || town.trim() || locationSearchQuery.trim() || latitude !== null)) && (
-              <div className="p-3 rounded-xl bg-teal-50/60 border border-teal-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="text-xs text-slate-700">
-                  <span className="font-semibold text-teal-950 block">
-                    {language === 'sw'
-                      ? 'Tengeneza ripoti kamili kutoka kwa picha na eneo'
-                      : 'Auto-draft report from photo & location'}
-                  </span>
-                  <span className="text-[11px] text-slate-600">
-                    {language === 'sw'
-                      ? 'AI itatambua aina ya tatizo, kichwa, maelezo kamili na barua rasmi.'
-                      : 'Fills category, urgency, title, detailed description, and complaint draft automatically.'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleGenerateReportFromMedia()}
-                  disabled={generatingFullReport || uploadingMedia}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:bg-teal-400 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-                >
-                  {generatingFullReport ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>{language === 'sw' ? 'Inachambua picha...' : 'Generating report...'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>{language === 'sw' ? 'Tengeneza ripoti kwa AI' : 'Generate report from photo & location'}</span>
-                    </>
-                  )}
-                </button>
               </div>
             )}
           </section>
@@ -1235,8 +1088,15 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                 <button
                   type="button"
                   onClick={handleGenerateDescription}
-                  disabled={generatingDescription}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-teal-800 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                  disabled={generatingDescription || !canGenerateDescription}
+                  title={
+                    !canGenerateDescription
+                      ? (language === 'sw'
+                          ? 'Chagua aina, weka eneo, na uandike kichwa kwanza'
+                          : 'Enter category, location, and title first')
+                      : undefined
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-teal-800 text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {generatingDescription ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -1250,6 +1110,13 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                   </span>
                 </button>
               </div>
+              {!canGenerateDescription && (
+                <p className="text-[11px] text-slate-500 mb-1.5">
+                  {language === 'sw'
+                    ? 'Weka eneo, aina ya tatizo, na kichwa kwanza ili kutengeneza maelezo kulingana navyo.'
+                    : 'Enter location, category, and issue title above to generate a description tailored to your report.'}
+                </p>
+              )}
               <textarea
                 rows={4}
                 value={description}

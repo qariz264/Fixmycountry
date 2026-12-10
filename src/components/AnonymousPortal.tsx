@@ -131,9 +131,19 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
     }
   };
 
-  // Generate detailed statement from case context
+  const canGeneratePortalDescription = Boolean(category && county && title.trim().length >= 3);
+
+  // Generate ONLY detailed statement from entered category, location, and title
   const handleGenerateDescription = async () => {
     if (generatingDescription) return;
+    if (!canGeneratePortalDescription) {
+      setPortalError(
+        isSw
+          ? 'Tafadhali chagua aina ya kesi, kaunti/eneo, na uandike kichwa cha kesi kwanza.'
+          : 'Please select a category, location, and enter a case title first before generating the description.'
+      );
+      return;
+    }
     setPortalError(null);
     setGeneratingDescription(true);
     try {
@@ -162,9 +172,6 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
         throw new Error(data?.error || 'Unable to generate detailed statement.');
       }
       setDescription(data.description);
-      if (title.trim().length < 4 && data.suggestedTitle) {
-        setTitle(data.suggestedTitle);
-      }
     } catch (err: any) {
       setPortalError(
         err?.message ||
@@ -597,8 +604,8 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
                   <button
                     type="button"
                     onClick={handleGenerateDescription}
-                    disabled={generatingDescription}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-teal-800 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                    disabled={generatingDescription || !canGeneratePortalDescription}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-teal-800 text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {generatingDescription ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -612,6 +619,13 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
                     </span>
                   </button>
                 </div>
+                {!canGeneratePortalDescription && (
+                  <p className="text-[11px] text-slate-500 mb-1.5">
+                    {isSw
+                      ? 'Chagua aina, kaunti/eneo, na uandike kichwa cha kesi kwanza ili kutengeneza maelezo.'
+                      : 'Enter category, location, and case title above first to generate a tailored description.'}
+                  </p>
+                )}
                 <textarea
                   required
                   rows={4}

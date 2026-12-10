@@ -54,6 +54,29 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ language }
     'What is the response timeline for KeNHA?'
   ];
 
+  const formatFixyClientError = (rawMessage: unknown): string => {
+    const raw = String(rawMessage || '').trim();
+    const lower = raw.toLowerCase();
+    if (
+      lower.includes('503') ||
+      lower.includes('unavailable') ||
+      lower.includes('high demand') ||
+      lower.includes('overloaded') ||
+      lower.includes('resource_exhausted') ||
+      lower.includes('429')
+    ) {
+      return language === 'sw'
+        ? 'Fixy AI ina maombi mengi kwa sasa. Tafadhali jaribu tena baada ya muda mfupi.'
+        : 'Fixy AI is experiencing high demand right now. Please try again in a moment.';
+    }
+    if (!raw || raw.startsWith('{') || raw.startsWith('[')) {
+      return language === 'sw'
+        ? 'Imeshindwa kuwasiliana na Fixy AI kwa sasa. Tafadhali jaribu tena.'
+        : 'Unable to reach Fixy AI right now. Please try again.';
+    }
+    return raw;
+  };
+
   const handleSend = async (userText?: string) => {
     const textToSend = (userText ?? input).trim();
     if (!textToSend || loading) return;
@@ -181,7 +204,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ language }
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
       console.error('AI assistant error:', err);
-      const errText = err?.message || 'Unable to reach Fixy AI right now. Please try again.';
+      const errText = formatFixyClientError(err?.message);
       setMessages((prev) => {
         const hasBubble = prev.some((m) => m.id === aiMsgId);
         if (hasBubble) {
