@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { IssueReport, IssueCategory } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
+import { resolveKenyanCoordinates } from '../data/kenyanLocations';
 import { compressImageFile, isShareableMediaUrl } from '../utils/imageUtils';
 import { getAuthorityForCategory } from '../utils/authorityMatcher';
 import { lookupConfidentialReportInFirestore } from '../utils/firestoreReports';
@@ -198,6 +199,11 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
         ...(urlCandidate && isShareableMediaUrl(urlCandidate) ? [urlCandidate] : [])
       ].slice(0, 4);
 
+      const resolvedCoords = resolveKenyanCoordinates({
+        county,
+        town: town.trim() || `${county} Region`
+      });
+
       const payload = {
         title: title.trim(),
         description: description.trim(),
@@ -212,8 +218,8 @@ export const AnonymousPortal: React.FC<AnonymousPortalProps> = ({
           constituency: 'Confidential Ward',
           ward: 'Protected Area',
           address: 'Location details held in secure confidence',
-          latitude: 0,
-          longitude: 0
+          latitude: resolvedCoords.latitude,
+          longitude: resolvedCoords.longitude
         }
       };
 

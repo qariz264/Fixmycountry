@@ -3,6 +3,7 @@ import L from 'leaflet';
 import { MapPin, Filter, AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { IssueReport, IssueCategory } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
+import { resolveKenyanCoordinates, getCountyCentroid } from '../data/kenyanLocations';
 
 interface InteractiveMapProps {
   reports: IssueReport[];
@@ -39,13 +40,26 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     return true;
   });
 
-  // Initialize Map
+  const prevCountyRef = useRef<string>('All');
+
+  // Initialize Map centered on Kenya with strict geographic bounds
   useEffect(() => {
     if (!mapContainerRef.current) return;
 
     if (!mapInstanceRef.current) {
-      // Kenya Center Lat -1.286389, Long 36.817223
-      const map = L.map(mapContainerRef.current).setView([-1.286389, 36.817223], 7);
+      const kenyaBounds = L.latLngBounds(
+        L.latLng(-5.3, 33.4),
+        L.latLng(5.5, 42.4)
+      );
+
+      const map = L.map(mapContainerRef.current, {
+        center: [-0.3, 37.8],
+        zoom: 6,
+        minZoom: 6,
+        maxZoom: 18,
+        maxBounds: kenyaBounds,
+        maxBoundsViscosity: 0.85
+      });
 
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors | FixMyCountry Kenya',
@@ -64,15 +78,19 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     };
   }, []);
 
-  // Update Markers
+  // Update Markers (strictly validated within Kenya borders)
   useEffect(() => {
     if (!mapInstanceRef.current || !markersLayerRef.current) return;
 
     markersLayerRef.current.clearLayers();
+    const resolvedLatLngs: L.LatLngExpression[] = [];
 
     filteredMapReports.forEach((report) => {
       const isResolved = report.status === 'Resolved' || report.status === 'Closed';
       const isUrgent = report.urgency === 'Critical' || report.urgency === 'High';
+
+      const resolvedCoords = resolveKenyanCoordinates(report.location, report.id);
+      resolvedLatLngs.push([resolvedCoords.latitude, resolvedCoords.longitude]);
 
       const colorClass = isResolved ? '#22C55E' : isUrgent ? '#EF4444' : '#F59E0B';
 
@@ -100,10 +118,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         iconAnchor: [14, 14]
       });
 
-      const marker = L.marker([report.location.latitude, report.location.longitude], { icon: customIcon });
+      const marker = L.marker([resolvedCoords.latitude, resolvedCoords.longitude], { icon: customIcon });
 
       const popupContent = document.createElement('div');
-      popupContent.className = 'p-2 space-y-2 max-w-[220px] font-sans';
+      popupContent.className = 'p-2 space-y-2 max-w-[230px] font-sans';
 
       const refEl = document.createElement('div');
       refEl.style.fontWeight = '700';
@@ -122,7 +140,12 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       const locEl = document.createElement('div');
       locEl.style.fontSize = '11px';
       locEl.style.color = '#64748b';
-      locEl.textContent = `${report.location.town || ''}, ${report.location.county || ''}`;
+      const placeDisplay = [report.location.address || report.location.town, report.location.county]
+        .filter(Boolean)
+        .join(', ');
+      locEl.textContent = resolvedCoords.isApproximate
+        ? `${placeDisplay} (County area pin)`
+        : placeDisplay;
 
       const footerEl = document.createElement('div');
       footerEl.style.display = 'flex';
@@ -160,7 +183,20 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       markersLayerRef.current?.addLayer(marker);
     });
 
-  }, [filteredMapReports, openReportDetail]);
+    if (selectedCounty !== 'All') {
+      if (resolvedLatLngs.length === 1) {
+        mapInstanceRef.current.setView(resolvedLatLngs[0], 12, { animate: true });
+      } else if (resolvedLatLngs.length > 1) {
+        mapInstanceRef.current.fitBounds(L.latLngBounds(resolvedLatLngs), { padding: [48, 48], maxZoom: 13 });
+      } else {
+        const centroid = getCountyCentroid(selectedCounty);
+        mapInstanceRef.current.setView([centroid.latitude, centroid.longitude], 11, { animate: true });
+      }
+    } else if (prevCountyRef.current !== 'All') {
+      mapInstanceRef.current.setView([-0.3, 37.8], 6, { animate: true });
+    }
+    prevCountyRef.current = selectedCounty;
+  }, [filteredMapReports, openReportDetail, language, selectedCounty]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">

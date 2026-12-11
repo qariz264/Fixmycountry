@@ -17,7 +17,13 @@ import {
 import { IssueCategory, UrgencyLevel, IssueReport, AuthorityInfo, UserProfile } from '../types';
 import { KENYA_COUNTIES } from '../data/initialData';
 import { getAuthorityForCategory, detectRoadAuthority, getCategoryAuthorityGuidance, ALL_AUTHORITIES } from '../utils/authorityMatcher';
-import { searchKenyanLocations, LocationSuggestion, KENYAN_LOCATION_SUGGESTIONS } from '../data/kenyanLocations';
+import {
+  searchKenyanLocations,
+  LocationSuggestion,
+  KENYAN_LOCATION_SUGGESTIONS,
+  resolveKenyanCoordinates,
+  isWithinKenyaBounds
+} from '../data/kenyanLocations';
 import { compressImageFile, compressDataUrlToBudget, isShareableMediaUrl } from '../utils/imageUtils';
 import { extractImageExifGps } from '../utils/exifGps';
 import { isFirestoreQuotaError } from '../firebase';
@@ -55,6 +61,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   const [address, setAddress] = useState('');
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
+  const [coordsSource, setCoordsSource] = useState<'gps' | 'exif' | 'suggestion' | null>(null);
   const [locating, setLocating] = useState(false);
   const [gpsStatusMessage, setGpsStatusMessage] = useState<string | null>(null);
 
@@ -115,6 +122,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
     setAddress(loc.address);
     setLatitude(loc.latitude);
     setLongitude(loc.longitude);
+    setCoordsSource('suggestion');
     setPinnedLocationLabel(loc.label);
     setLocationSearchQuery(loc.label);
     setLocationConfirmed(true);
@@ -136,6 +144,11 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
 
   const handleUseCustomLocation = () => {
     if (!locationSearchQuery.trim()) return;
+    if (coordsSource === 'suggestion') {
+      setLatitude(null);
+      setLongitude(null);
+      setCoordsSource(null);
+    }
     setTown(locationSearchQuery.trim());
     setAddress(locationSearchQuery.trim());
     setPinnedLocationLabel(locationSearchQuery.trim());
@@ -185,8 +198,29 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
   }> => {
     const roundedLat = Number(lat.toFixed(5));
     const roundedLng = Number(lng.toFixed(5));
+
+    if (!isWithinKenyaBounds(roundedLat, roundedLng)) {
+      const msg =
+        language === 'sw'
+          ? `Majira ya GPS (${roundedLat}, ${roundedLng}) yako nje ya mipaka ya Kenya. Tafadhali chagua kaunti na eneo nchini Kenya.`
+          : `Detected GPS (${roundedLat}, ${roundedLng}) is outside Kenya borders. Please select the Kenyan location manually.`;
+      setGpsStatusMessage(msg);
+      if (source === 'exif') setExifMetadataNote(msg);
+      return {
+        county,
+        constituency,
+        ward,
+        town,
+        address,
+        label: pinnedLocationLabel || town || county,
+        latitude: latitude ?? 0,
+        longitude: longitude ?? 0
+      };
+    }
+
     setLatitude(roundedLat);
     setLongitude(roundedLng);
+    setCoordsSource(source);
 
     try {
       const res = await fetch('/api/location/reverse', {
@@ -613,6 +647,18 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
             isAnonymous: false
           };
 
+    const finalTown = town.trim() || pinnedLocationLabel || locationSearchQuery.trim() || `${county} Region`;
+    const finalAddress = address.trim() || pinnedLocationLabel || locationSearchQuery.trim();
+    const resolvedCoords = resolveKenyanCoordinates({
+      latitude,
+      longitude,
+      county: county || 'Nairobi',
+      constituency: constituency.trim(),
+      ward: ward.trim(),
+      town: finalTown,
+      address: finalAddress
+    });
+
     const reportData: Partial<IssueReport> = {
       title: trimmedTitle,
       description: trimmedDescription,
@@ -621,13 +667,13 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       photos: mergedPhotos,
       authority: activeAuthority,
       location: {
-        latitude: latitude ?? 0,
-        longitude: longitude ?? 0,
+        latitude: resolvedCoords.latitude,
+        longitude: resolvedCoords.longitude,
         county: county || 'Nairobi',
         constituency: constituency.trim(),
         ward: ward.trim(),
-        town: town.trim() || pinnedLocationLabel || locationSearchQuery.trim() || `${county} Region`,
-        address: address.trim() || pinnedLocationLabel || locationSearchQuery.trim()
+        town: finalTown,
+        address: finalAddress
       },
       reporter: reporterData,
       complaintTextEn: complaintPreview?.en || `OFFICIAL CIVIC COMPLAINT\nTo: ${activeAuthority.name} (${activeAuthority.department})\nLocation: ${address.trim() || town.trim() || pinnedLocationLabel || locationSearchQuery.trim() || county}, ${county} County\nCategory: ${category}\nDescription: ${trimmedDescription}`,
@@ -650,6 +696,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
       setTitle('');
       setDescription('');
       setPhotos([]);
+      setCoordsSource(null);
       setPhotoInput('');
       setAiAnalysisResult(null);
       setComplaintPreview(null);
@@ -951,7 +998,14 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                 <select
                   value={county}
                   onChange={(e) => {
-                    setCounty(e.target.value);
+                    const nextCounty = e.target.value;
+                    if (coordsSource === 'suggestion' && nextCounty !== county) {
+                      setLatitude(null);
+                      setLongitude(null);
+                      setCoordsSource(null);
+                      setPinnedLocationLabel('');
+                    }
+                    setCounty(nextCounty);
                     setLocationConfirmed(true);
                   }}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700"
@@ -1010,6 +1064,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                   onClick={() => {
                     setLatitude(null);
                     setLongitude(null);
+                    setCoordsSource(null);
                     setGpsStatusMessage(null);
                     setExifMetadataNote(null);
                   }}

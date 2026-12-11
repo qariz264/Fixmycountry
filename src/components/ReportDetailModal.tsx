@@ -31,6 +31,7 @@ import { IssueReport } from '../types';
 import { downloadComplaintPdf } from '../lib/pdfGenerator';
 import { compressImageFile, DEFAULT_REPORT_PHOTO_FALLBACK } from '../utils/imageUtils';
 import { ResolutionAiVerificationInput } from '../utils/firestoreReports';
+import { resolveKenyanCoordinates } from '../data/kenyanLocations';
 import {
   isUploadedRasterImage,
   ResolutionAiVerificationResult,
@@ -211,11 +212,18 @@ export const ReportDetailModal: React.FC<ReportDetailModalProps> = ({
           
           {/* Title & Metadata */}
           <div className="space-y-2">
-            <div className="flex items-center space-x-2 text-xs font-bold text-teal-700 dark:text-teal-400">
-              <MapPin className="w-4 h-4" />
-              <span>{report.location.address || `${report.location.town}, ${report.location.ward} Ward, ${report.location.county} County`}</span>
-              <span className="text-slate-400 font-mono">(GPS: {report.location.latitude}, {report.location.longitude})</span>
-            </div>
+            {(() => {
+              const resolvedCoords = resolveKenyanCoordinates(report.location, report.id);
+              return (
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-teal-700 dark:text-teal-400">
+                  <MapPin className="w-4 h-4 shrink-0" />
+                  <span>{report.location.address || `${report.location.town}, ${report.location.ward} Ward, ${report.location.county} County`}</span>
+                  <span className="text-slate-400 font-mono">
+                    ({resolvedCoords.isApproximate ? 'Area' : 'GPS'}: {resolvedCoords.latitude}, {resolvedCoords.longitude})
+                  </span>
+                </div>
+              );
+            })()}
 
             <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white font-serif leading-snug">
               {report.title}

@@ -31,6 +31,7 @@ import {
   UserProfile
 } from '../types';
 import { filterActiveReports, getAuthorityForCategory, isResolvedReportExpired } from './authorityMatcher';
+import { resolveKenyanCoordinates } from '../data/kenyanLocations';
 import {
   compressSinglePhotoForFirestore,
   DEFAULT_REPORT_PHOTO_FALLBACK,
@@ -78,17 +79,34 @@ function sanitizeUrgency(val: unknown): UrgencyLevel {
   return 'High';
 }
 
-function sanitizeLocation(loc: Partial<LocationData> | undefined): LocationData {
-  const lat = Number(loc?.latitude);
-  const lng = Number(loc?.longitude);
+function sanitizeLocation(loc: Partial<LocationData> | undefined, seedId?: string): LocationData {
+  const county = clampStr(loc?.county, 100, 'Nairobi') || 'Nairobi';
+  const constituency = clampStr(loc?.constituency, 120, '');
+  const ward = clampStr(loc?.ward, 120, '');
+  const town = clampStr(loc?.town, 150, 'General') || 'General';
+  const address = clampStr(loc?.address, 300, '');
+
+  const resolved = resolveKenyanCoordinates(
+    {
+      latitude: loc?.latitude,
+      longitude: loc?.longitude,
+      county,
+      constituency,
+      ward,
+      town,
+      address
+    },
+    seedId
+  );
+
   return {
-    latitude: Number.isFinite(lat) ? lat : 0,
-    longitude: Number.isFinite(lng) ? lng : 0,
-    county: clampStr(loc?.county, 100, 'Nairobi') || 'Nairobi',
-    constituency: clampStr(loc?.constituency, 120, ''),
-    ward: clampStr(loc?.ward, 120, ''),
-    town: clampStr(loc?.town, 150, 'General') || 'General',
-    address: clampStr(loc?.address, 300, '')
+    latitude: resolved.latitude,
+    longitude: resolved.longitude,
+    county,
+    constituency,
+    ward,
+    town,
+    address
   };
 }
 
@@ -186,7 +204,7 @@ function sanitizeAiAnalysis(
 function mapDocToIssueReport(raw: Record<string, any>, docId: string): IssueReport {
   const createdAt = toIsoString(raw.createdAt);
   const updatedAt = toIsoString(raw.updatedAt);
-  const location = sanitizeLocation(raw.location);
+  const location = sanitizeLocation(raw.location, raw.id || docId);
   const category = raw.category || 'Other';
 
   const isCorruption =
@@ -620,7 +638,7 @@ export async function createReportInFirestore(
   const nowIso = new Date().toISOString();
   const suffix = Math.random().toString(36).slice(2, 6);
   const reportId = `rep-${Date.now()}-${suffix}`;
-  const location = sanitizeLocation(reportData.location);
+  const location = sanitizeLocation(reportData.location, reportId);
   const countyCode = location.county.substring(0, 3).toUpperCase().replace(/[^A-Z]/g, 'K') || 'KEN';
   const refNum = `FMC-${new Date().getFullYear()}-${countyCode}-${Math.floor(1000 + Math.random() * 9000)}`;
   const trackingCode = `CONF-${Math.floor(100000 + Math.random() * 900000)}`;

@@ -263,6 +263,42 @@ export const KENYAN_LOCATION_SUGGESTIONS: LocationSuggestion[] = [
     longitude: 39.6610,
     type: 'Landmark'
   },
+  {
+    id: 'mba-05',
+    label: 'Changamwe / Moi Airport Road, Mombasa',
+    ward: 'Changamwe',
+    constituency: 'Changamwe',
+    county: 'Mombasa',
+    town: 'Changamwe',
+    address: 'Airport Road, Changamwe, Mombasa',
+    latitude: -4.0278,
+    longitude: 39.6119,
+    type: 'Major Highway'
+  },
+  {
+    id: 'mba-06',
+    label: 'Kongowea Market & Kisauni, Mombasa',
+    ward: 'Kongowea',
+    constituency: 'Nyali',
+    county: 'Mombasa',
+    town: 'Kisauni',
+    address: 'Kongowea Market Road, Mombasa North',
+    latitude: -4.0326,
+    longitude: 39.6836,
+    type: 'Ward / Suburb'
+  },
+  {
+    id: 'mba-07',
+    label: 'Nkrumah Road & Tudor, Mvita, Mombasa',
+    ward: 'Tudor',
+    constituency: 'Mvita',
+    county: 'Mombasa',
+    town: 'Mvita',
+    address: 'Nkrumah Road / Tom Mboya Avenue, Mombasa',
+    latitude: -4.0547,
+    longitude: 39.6636,
+    type: 'Street'
+  },
 
   // --- KISUMU COUNTY ---
   {
@@ -466,3 +502,236 @@ export function searchKenyanLocations(query: string, filterCounty?: string): Loc
     );
   }).slice(0, 8);
 }
+
+// Strict geographic bounds of the Republic of Kenya
+export const KENYA_GEO_BOUNDS = {
+  minLat: -4.72,
+  maxLat: 5.05,
+  minLng: 33.90,
+  maxLng: 41.91
+};
+
+// Inland headquarters / administrative coordinates for all 47 Kenyan counties
+export const KENYA_COUNTY_COORDINATES: Record<string, { latitude: number; longitude: number }> = {
+  Nairobi: { latitude: -1.2864, longitude: 36.8172 },
+  Mombasa: { latitude: -4.0547, longitude: 39.6636 },
+  Kisumu: { latitude: -0.0917, longitude: 34.7680 },
+  Nakuru: { latitude: -0.3031, longitude: 36.0800 },
+  'Uasin Gishu': { latitude: 0.5143, longitude: 35.2698 },
+  Kiambu: { latitude: -1.1714, longitude: 36.8356 },
+  Machakos: { latitude: -1.5177, longitude: 37.2634 },
+  Kilifi: { latitude: -3.6305, longitude: 39.8499 },
+  Nyeri: { latitude: -0.4197, longitude: 36.9553 },
+  Kisii: { latitude: -0.6817, longitude: 34.7667 },
+  Makueni: { latitude: -1.8041, longitude: 37.6203 },
+  Kajiado: { latitude: -1.8524, longitude: 36.7768 },
+  Narok: { latitude: -1.0783, longitude: 35.8601 },
+  Bomet: { latitude: -0.7813, longitude: 35.3416 },
+  Kericho: { latitude: -0.3677, longitude: 35.2831 },
+  Nandi: { latitude: 0.2039, longitude: 35.1050 },
+  'Trans Nzoia': { latitude: 1.0157, longitude: 35.0062 },
+  Kakamega: { latitude: 0.2827, longitude: 34.7519 },
+  Bungoma: { latitude: 0.5635, longitude: 34.5606 },
+  Busia: { latitude: 0.4608, longitude: 34.1115 },
+  Siaya: { latitude: 0.0607, longitude: 34.2881 },
+  'Homa Bay': { latitude: -0.5273, longitude: 34.4571 },
+  Migori: { latitude: -1.0634, longitude: 34.4731 },
+  Baringo: { latitude: 0.4919, longitude: 35.7430 },
+  Laikipia: { latitude: 0.0167, longitude: 37.0728 },
+  Samburu: { latitude: 1.0968, longitude: 36.6980 },
+  Turkana: { latitude: 3.1190, longitude: 35.5973 },
+  'West Pokot': { latitude: 1.2389, longitude: 35.1119 },
+  'Elgeyo Marakwet': { latitude: 0.6703, longitude: 35.5081 },
+  Meru: { latitude: 0.0463, longitude: 37.6559 },
+  'Tharaka Nithi': { latitude: -0.3332, longitude: 37.6459 },
+  Embu: { latitude: -0.5311, longitude: 37.4506 },
+  Kitui: { latitude: -1.3670, longitude: 38.0106 },
+  Garissa: { latitude: -0.4532, longitude: 39.6461 },
+  Wajir: { latitude: 1.7471, longitude: 40.0573 },
+  Mandera: { latitude: 3.9366, longitude: 41.8550 },
+  Marsabit: { latitude: 2.3284, longitude: 37.9899 },
+  Isiolo: { latitude: 0.3556, longitude: 37.5833 },
+  'Tana River': { latitude: -1.4998, longitude: 40.0334 },
+  Lamu: { latitude: -2.2717, longitude: 40.9020 },
+  'Taita Taveta': { latitude: -3.3961, longitude: 38.5561 },
+  Kwale: { latitude: -4.1737, longitude: 39.4521 },
+  Nyamira: { latitude: -0.5633, longitude: 34.9358 },
+  Vihiga: { latitude: 0.0772, longitude: 34.7224 },
+  "Murang'a": { latitude: -0.7210, longitude: 37.1526 },
+  Kirinyaga: { latitude: -0.5000, longitude: 37.2833 },
+  Nyandarua: { latitude: -0.5326, longitude: 36.4533 }
+};
+
+function normalizeCountyKey(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/\bcounty\b/gi, '')
+    .replace(/[-’']/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return null;
+
+  for (const key of Object.keys(KENYA_COUNTY_COORDINATES)) {
+    const normKey = key
+      .replace(/[-’']/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    if (cleaned === normKey || cleaned.includes(normKey) || normKey.includes(cleaned)) {
+      return key;
+    }
+  }
+  return null;
+}
+
+export function isWithinKenyaBounds(lat: number, lng: number): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001) return false; // Null Island guard
+  return (
+    lat >= KENYA_GEO_BOUNDS.minLat &&
+    lat <= KENYA_GEO_BOUNDS.maxLat &&
+    lng >= KENYA_GEO_BOUNDS.minLng &&
+    lng <= KENYA_GEO_BOUNDS.maxLng
+  );
+}
+
+export function getCountyCentroid(county?: string): { latitude: number; longitude: number; countyName: string } {
+  const matchedKey = normalizeCountyKey(county);
+  if (matchedKey) {
+    return { ...KENYA_COUNTY_COORDINATES[matchedKey], countyName: matchedKey };
+  }
+  return { ...KENYA_COUNTY_COORDINATES.Nairobi, countyName: 'Nairobi' };
+}
+
+function quickDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function deterministicMicroOffset(seed: string, maxDeg: number): { dLat: number; dLng: number } {
+  if (!seed) return { dLat: 0, dLng: 0 };
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  const latNorm = ((Math.abs(hash) % 1000) / 1000) * 2 - 1;
+  const lngNorm = ((Math.abs((hash >> 10) ^ 0x5a5a) % 1000) / 1000) * 2 - 1;
+  return {
+    dLat: Number((latNorm * maxDeg).toFixed(5)),
+    dLng: Number((lngNorm * maxDeg).toFixed(5))
+  };
+}
+
+const COMPACT_COUNTIES = new Set(['Mombasa', 'Nairobi', 'Kisumu', 'Vihiga', 'Nyamira', 'Kirinyaga']);
+
+/**
+ * Guarantees valid coordinates inside Kenya matching the report's declared location.
+ * Fixes Null Island (0, 0), swapped coordinates, out-of-Kenya points, and severe county mismatches.
+ */
+export function resolveKenyanCoordinates(
+  location?: {
+    latitude?: unknown;
+    longitude?: unknown;
+    county?: string;
+    constituency?: string;
+    ward?: string;
+    town?: string;
+    address?: string;
+  },
+  seedId?: string
+): { latitude: number; longitude: number; isApproximate: boolean } {
+  const rawLat = Number(location?.latitude);
+  const rawLng = Number(location?.longitude);
+
+  const declaredCountyKey =
+    normalizeCountyKey(location?.county) ||
+    normalizeCountyKey(location?.town) ||
+    normalizeCountyKey(location?.address);
+
+  // 1. Accept direct coordinates if strictly within Kenya and consistent with declared county
+  if (isWithinKenyaBounds(rawLat, rawLng)) {
+    if (!declaredCountyKey) {
+      return { latitude: Number(rawLat.toFixed(5)), longitude: Number(rawLng.toFixed(5)), isApproximate: false };
+    }
+    const countyCenter = KENYA_COUNTY_COORDINATES[declaredCountyKey];
+    const maxAllowedKm = COMPACT_COUNTIES.has(declaredCountyKey) ? 75 : 320;
+    if (quickDistanceKm(rawLat, rawLng, countyCenter.latitude, countyCenter.longitude) <= maxAllowedKm) {
+      return { latitude: Number(rawLat.toFixed(5)), longitude: Number(rawLng.toFixed(5)), isApproximate: false };
+    }
+  }
+
+  // 2. Recover accidentally swapped [lng, lat]
+  if (isWithinKenyaBounds(rawLng, rawLat)) {
+    if (!declaredCountyKey) {
+      return { latitude: Number(rawLng.toFixed(5)), longitude: Number(rawLat.toFixed(5)), isApproximate: false };
+    }
+    const countyCenter = KENYA_COUNTY_COORDINATES[declaredCountyKey];
+    const maxAllowedKm = COMPACT_COUNTIES.has(declaredCountyKey) ? 75 : 320;
+    if (quickDistanceKm(rawLng, rawLat, countyCenter.latitude, countyCenter.longitude) <= maxAllowedKm) {
+      return { latitude: Number(rawLng.toFixed(5)), longitude: Number(rawLat.toFixed(5)), isApproximate: false };
+    }
+  }
+
+  // 3. Match specific street/ward/town from KENYAN_LOCATION_SUGGESTIONS
+  const textTokens = [location?.address, location?.town, location?.ward, location?.constituency]
+    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    .map((s) => s.trim().toLowerCase());
+
+  let bestSuggestion: LocationSuggestion | null = null;
+  let bestScore = 0;
+
+  if (textTokens.length > 0) {
+    const combinedQuery = textTokens.join(' ');
+    for (const loc of KENYAN_LOCATION_SUGGESTIONS) {
+      if (declaredCountyKey && loc.county.toLowerCase() !== declaredCountyKey.toLowerCase()) {
+        continue;
+      }
+      let score = 0;
+      const fields = [loc.town, loc.ward, loc.constituency, loc.label, loc.address].map((f) => f.toLowerCase());
+      for (const field of fields) {
+        if (!field) continue;
+        if (combinedQuery.includes(field)) {
+          score += field.length + 10;
+        } else {
+          for (const token of textTokens) {
+            if (token.length >= 3 && field.includes(token)) {
+              score += token.length;
+            }
+          }
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestSuggestion = loc;
+      }
+    }
+  }
+
+  const base = bestSuggestion
+    ? { latitude: bestSuggestion.latitude, longitude: bestSuggestion.longitude }
+    : declaredCountyKey
+      ? KENYA_COUNTY_COORDINATES[declaredCountyKey]
+      : KENYA_COUNTY_COORDINATES.Nairobi;
+
+  // Tiny deterministic offset keeps co-located county/town pins clickable without leaving land or Kenya bounds
+  const { dLat, dLng } = deterministicMicroOffset(
+    seedId || `${location?.county || ''}:${location?.town || ''}:${location?.address || ''}`,
+    0.0018
+  );
+
+  const clampedLat = Math.max(KENYA_GEO_BOUNDS.minLat, Math.min(KENYA_GEO_BOUNDS.maxLat, base.latitude + dLat));
+  const clampedLng = Math.max(KENYA_GEO_BOUNDS.minLng, Math.min(KENYA_GEO_BOUNDS.maxLng, base.longitude + dLng));
+
+  return {
+    latitude: Number(clampedLat.toFixed(5)),
+    longitude: Number(clampedLng.toFixed(5)),
+    isApproximate: true
+  };
+}
+

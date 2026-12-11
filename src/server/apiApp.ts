@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { INITIAL_AUTHORITIES, INITIAL_REPORTS, KENYA_COUNTIES } from '../data/initialData.js';
-import { KENYAN_LOCATION_SUGGESTIONS } from '../data/kenyanLocations.js';
+import { KENYAN_LOCATION_SUGGESTIONS, resolveKenyanCoordinates } from '../data/kenyanLocations.js';
 import { getAuthorityForCategory, detectRoadAuthority } from '../utils/authorityMatcher.js';
 import { IssueReport, IssueCategory, UrgencyLevel, AuthorityInfo, AnalyticsStats } from '../types.js';
 import { computeAnalyticsStats } from '../utils/analytics.js';
@@ -1047,15 +1047,18 @@ apiApp.post('/api/reports', async (req, res) => {
               "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 450'%3E%3Crect width='800' height='450' fill='%230f766e'/%3E%3Ctext x='400' y='230' text-anchor='middle' fill='%23ffffff' font-family='system-ui,sans-serif' font-size='24' font-weight='700'%3EFixMyCountry Civic Registry%3C/text%3E%3C/svg%3E"
             ],
       videoUrl: body.videoUrl,
-      location: body.location || {
-        latitude: 0,
-        longitude: 0,
-        county: 'Kenya',
-        constituency: '',
-        ward: '',
-        town: 'General',
-        address: ''
-      },
+      location: (() => {
+        const resolved = resolveKenyanCoordinates(body.location);
+        return {
+          latitude: resolved.latitude,
+          longitude: resolved.longitude,
+          county: body.location?.county || 'Nairobi',
+          constituency: body.location?.constituency || '',
+          ward: body.location?.ward || '',
+          town: body.location?.town || 'General',
+          address: body.location?.address || ''
+        };
+      })(),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       reporter: reporterData,
