@@ -7,6 +7,7 @@ import { KENYAN_LOCATION_SUGGESTIONS, resolveKenyanCoordinates } from '../data/k
 import { getAuthorityForCategory, detectRoadAuthority } from '../utils/authorityMatcher.js';
 import { IssueReport, IssueCategory, UrgencyLevel, AuthorityInfo, AnalyticsStats } from '../types.js';
 import { computeAnalyticsStats } from '../utils/analytics.js';
+import { PUBLIC_INDEXABLE_ROUTES } from '../data/seoRoutes.js';
 
 // Candidate Resend API keys and sender resolution
 function getCandidateResendApiKeys(): string[] {
@@ -1537,28 +1538,14 @@ function getCanonicalSiteOrigin(req: express.Request): string {
   return DEFAULT_CANONICAL_SITE_URL;
 }
 
-const SITEMAP_ROUTES = [
-  { path: '/', changefreq: 'daily', priority: '1.0' },
-  { path: '/feed', changefreq: 'hourly', priority: '0.9' },
-  { path: '/map', changefreq: 'daily', priority: '0.9' },
-  { path: '/analytics', changefreq: 'daily', priority: '0.8' },
-  { path: '/directory', changefreq: 'weekly', priority: '0.8' },
-  { path: '/how-it-works', changefreq: 'monthly', priority: '0.8' },
-  { path: '/about', changefreq: 'monthly', priority: '0.7' },
-  { path: '/anonymous', changefreq: 'monthly', priority: '0.7' },
-  { path: '/terms', changefreq: 'yearly', priority: '0.4' }
-] as const;
-
 apiApp.get(['/sitemap.xml', '/api/sitemap'], (req, res) => {
   const origin = getCanonicalSiteOrigin(req);
-  const lastMod = new Date().toISOString().split('T')[0];
 
-  const urlNodes = SITEMAP_ROUTES.map(
+  const urlNodes = PUBLIC_INDEXABLE_ROUTES.map(
     (route) => `  <url>
     <loc>${origin}${route.path}</loc>
-    <lastmod>${lastMod}</lastmod>
-    <changefreq>${route.changefreq}</changefreq>
-    <priority>${route.priority}</priority>
+    <changefreq>${route.changefreq || 'weekly'}</changefreq>
+    <priority>${route.priority || '0.7'}</priority>
   </url>`
   ).join('\n');
 

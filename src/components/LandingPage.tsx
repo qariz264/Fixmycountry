@@ -14,6 +14,7 @@ import {
 import { AnalyticsStats, IssueReport } from '../types';
 import { DEFAULT_REPORT_PHOTO_FALLBACK } from '../utils/imageUtils';
 import { ReportCard } from './ReportCard';
+import { TAB_TO_PATH } from '../data/seoRoutes';
 
 interface LandingPageProps {
   stats: AnalyticsStats;
@@ -70,13 +71,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <PlusCircle className="w-4 h-4" />
               <span>{language === 'sw' ? 'Ripoti Tatizo Sasa' : 'Report an Issue'}</span>
             </button>
-            <button
-              onClick={() => setActiveTab('feed')}
+            <a
+              href={TAB_TO_PATH.feed}
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  setActiveTab('feed');
+                }
+              }}
               className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-sm border border-slate-300 shadow-sm transition-all hover:scale-105 flex items-center justify-center space-x-2"
             >
               <Search className="w-4 h-4 text-teal-600" />
               <span>{language === 'sw' ? 'Chunguza Ripoti' : 'Explore Reports'}</span>
-            </button>
+            </a>
             {openSupportModal && (
               <button
                 onClick={openSupportModal}
@@ -156,14 +163,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {language === 'sw' ? 'Jinsi Inavyofanya Kazi' : 'How It Works'}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab('how-it-works')}
+          <a
+            href={TAB_TO_PATH['how-it-works']}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                setActiveTab('how-it-works');
+              }
+            }}
             className="text-sm font-bold text-teal-700 hover:underline inline-flex items-center gap-1 whitespace-nowrap self-start sm:self-auto"
           >
             <span>{language === 'sw' ? 'Soma mwongozo kamili' : 'Read full guide'}</span>
             <ArrowRight className="w-4 h-4" />
-          </button>
+          </a>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -232,13 +244,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 : 'From potholes in Nairobi to water leaks in Mombasa and broken streetlights in Kisumu. Track infrastructure health across all 47 counties in real time.'}
             </p>
           </div>
-          <button
-            onClick={() => setActiveTab('map')}
+          <a
+            href={TAB_TO_PATH.map}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                setActiveTab('map');
+              }
+            }}
             className="px-6 py-3.5 rounded-2xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-sm flex items-center space-x-2 transition-all shrink-0 self-start md:self-center shadow-md shadow-teal-700/20"
           >
             <span>{language === 'sw' ? 'Fungua Ramani Kamili' : 'Open Full Interactive Map'}</span>
             <ArrowRight className="w-4 h-4" />
-          </button>
+          </a>
         </div>
       </section>
 
@@ -253,13 +271,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {language === 'sw' ? 'Ripoti zenye athari kubwa zaidi kwa raia hivi karibuni.' : 'Issues with highest citizen impact and upvotes across Kenya.'}
             </p>
           </div>
-          <button
-            onClick={() => setActiveTab('feed')}
+          <a
+            href={TAB_TO_PATH.feed}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                setActiveTab('feed');
+              }
+            }}
             className="text-sm font-bold text-teal-700 hover:underline flex items-center space-x-1"
           >
             <span>{language === 'sw' ? 'Tazama Zote' : 'View All Feed'}</span>
             <ArrowRight className="w-4 h-4" />
-          </button>
+          </a>
         </div>
 
         {trendingReports.length === 0 ? (

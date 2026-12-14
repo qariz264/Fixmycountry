@@ -9,6 +9,7 @@ import {
   Users,
   ShieldCheck
 } from 'lucide-react';
+import { TAB_TO_PATH } from '../data/seoRoutes';
 
 interface HowItWorksPageProps {
   language: 'en' | 'sw';
@@ -127,13 +128,18 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             <span>{isSw ? 'Anza Kuripoti Sasa' : 'Report an Issue'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('anonymous')}
+          <a
+            href={TAB_TO_PATH.anonymous}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                onNavigate('anonymous');
+              }
+            }}
             className="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
           >
             {isSw ? 'Lango la Ripoti za Siri' : 'Confidential Reporting'}
-          </button>
+          </a>
         </div>
       </header>
 

@@ -19,6 +19,7 @@ import {
   Heart
 } from 'lucide-react';
 import { UserProfile } from '../types';
+import { TAB_TO_PATH } from '../data/seoRoutes';
 
 interface HeaderProps {
   activeTab: string;
@@ -70,7 +71,16 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center justify-between h-16">
           
           {/* Logo & Brand */}
-          <div className="flex items-center space-x-3 cursor-pointer shrink-0" onClick={() => setActiveTab('landing')}>
+          <a
+            href={TAB_TO_PATH.landing}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                setActiveTab('landing');
+              }
+            }}
+            className="flex items-center space-x-3 cursor-pointer shrink-0"
+          >
             <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-teal-700 to-teal-500 text-white flex items-center justify-center shadow-md shadow-teal-700/20">
               <ShieldAlert className="w-6 h-6" />
             </div>
@@ -84,14 +94,20 @@ export const Header: React.FC<HeaderProps> = ({
                 {language === 'sw' ? 'Jukwaa la Raia la Kuripoti na Kuboresha Miundombinu' : 'Civic Infrastructure Reporting & Resolution'}
               </p>
             </div>
-          </div>
+          </a>
 
           {/* Desktop Navigation Links */}
-          <nav className="hidden lg:flex items-center space-x-1">
+          <nav aria-label="Primary navigation" className="hidden lg:flex items-center space-x-1">
             {navItems.map((item) => (
-              <button
+              <a
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
+                href={TAB_TO_PATH[item.id] || '/'}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    e.preventDefault();
+                    setActiveTab(item.id);
+                  }
+                }}
                 className={`h-9 px-2.5 flex items-center justify-center rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
                   activeTab === item.id
                     ? 'bg-teal-50 text-teal-800 border border-teal-200/60'
@@ -99,7 +115,7 @@ export const Header: React.FC<HeaderProps> = ({
                 }`}
               >
                 {item.label}
-              </button>
+              </a>
             ))}
           </nav>
 
@@ -192,11 +208,15 @@ export const Header: React.FC<HeaderProps> = ({
       {mobileMenuOpen && (
         <div className="md:hidden border-b border-slate-200 bg-white px-4 pt-2 pb-4 space-y-2">
           {navItems.map((item) => (
-            <button
+            <a
               key={item.id}
-              onClick={() => {
-                setActiveTab(item.id);
-                setMobileMenuOpen(false);
+              href={TAB_TO_PATH[item.id] || '/'}
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  setActiveTab(item.id);
+                  setMobileMenuOpen(false);
+                }
               }}
               className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold ${
                 activeTab === item.id
@@ -205,12 +225,16 @@ export const Header: React.FC<HeaderProps> = ({
               }`}
             >
               {item.label}
-            </button>
+            </a>
           ))}
-          <button
-            onClick={() => {
-              setActiveTab('terms');
-              setMobileMenuOpen(false);
+          <a
+            href={TAB_TO_PATH.terms}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                setActiveTab('terms');
+                setMobileMenuOpen(false);
+              }
             }}
             className={`block w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold ${
               activeTab === 'terms'
@@ -219,7 +243,7 @@ export const Header: React.FC<HeaderProps> = ({
             }`}
           >
             {language === 'sw' ? 'Masharti na Vigezo' : 'Terms & Conditions'}
-          </button>
+          </a>
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
             <button
               onClick={() => setLanguage(language === 'en' ? 'sw' : 'en')}

@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShieldCheck, EyeOff, Lock, ArrowRight, AlertTriangle } from 'lucide-react';
+import { TAB_TO_PATH } from '../data/seoRoutes';
 
 interface TermsPageProps {
   language: 'en' | 'sw';
@@ -190,22 +191,32 @@ export const TermsPage: React.FC<TermsPageProps> = ({ language, onNavigate }) =>
               </li>
             </ul>
             <div className="pt-2 border-t border-slate-200 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => onNavigate('about')}
+              <a
+                href={TAB_TO_PATH.about}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    e.preventDefault();
+                    onNavigate('about');
+                  }
+                }}
                 className="text-xs font-semibold text-teal-800 hover:underline inline-flex items-center gap-1"
               >
                 <span>{isSw ? 'Soma Kuhusu Sisi' : 'About FixMyCountry'}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('anonymous')}
+              </a>
+              <a
+                href={TAB_TO_PATH.anonymous}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    e.preventDefault();
+                    onNavigate('anonymous');
+                  }
+                }}
                 className="text-xs font-semibold text-slate-800 hover:underline inline-flex items-center gap-1"
               >
                 <span>{isSw ? 'Nenda Lango la Siri' : 'Open Confidential Portal'}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              </a>
             </div>
           </div>
         </aside>

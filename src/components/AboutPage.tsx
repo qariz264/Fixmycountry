@@ -9,6 +9,7 @@ import {
   Building2,
   Camera
 } from 'lucide-react';
+import { TAB_TO_PATH } from '../data/seoRoutes';
 
 interface AboutPageProps {
   language: 'en' | 'sw';
@@ -56,14 +57,19 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             <span>{isSw ? 'Ripoti Tatizo Sasa' : 'Report an Issue'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('terms')}
+          <a
+            href={TAB_TO_PATH.terms}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                onNavigate('terms');
+              }
+            }}
             className="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-2"
           >
             <FileText className="w-4 h-4 text-teal-700" />
             <span>{isSw ? 'Soma Masharti na Vigezo' : 'Read Terms & Conditions'}</span>
-          </button>
+          </a>
         </div>
       </header>
 
@@ -185,13 +191,18 @@ export const AboutPage: React.FC<AboutPageProps> = ({
                 : 'Whether reporting everyday infrastructure failures or high-risk abuse and corruption, FixMyCountry provides three distinct protection levels so citizens never have to expose their identity.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('anonymous')}
+          <a
+            href={TAB_TO_PATH.anonymous}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                onNavigate('anonymous');
+              }
+            }}
             className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start"
           >
             {isSw ? 'Fungua Lango la Siri' : 'Open Confidential Portal'}
-          </button>
+          </a>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

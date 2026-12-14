@@ -69,95 +69,13 @@ function getOrCreateBrowserActorId(): string {
   }
 }
 
-const CANONICAL_ORIGIN = 'https://www.fixmycountry.co.ke';
-
-const TAB_TO_PATH: Record<string, string> = {
-  home: '/',
-  landing: '/',
-  feed: '/feed',
-  map: '/map',
-  directory: '/directory',
-  analytics: '/analytics',
-  'how-it-works': '/how-it-works',
-  about: '/about',
-  anonymous: '/anonymous',
-  terms: '/terms',
-  admin: '/admin'
-};
-
-const ROUTE_SEO_META: Record<
-  string,
-  { title: string; titleSw: string; description: string; noIndex?: boolean }
-> = {
-  landing: {
-    title: 'FixMyCountry Kenya | Citizen Civic Issue Reporting & Tracking',
-    titleSw: 'FixMyCountry Kenya | Kuripoti Kero za Wananchi na Ufuatiliaji',
-    description:
-      'Report public infrastructure issues across Kenya\'s 47 counties, track real-time resolutions, and hold civic authorities accountable on www.fixmycountry.co.ke.'
-  },
-  feed: {
-    title: 'Public Civic Feed | FixMyCountry Kenya',
-    titleSw: 'Ripoti za Umma | FixMyCountry Kenya',
-    description:
-      'Browse verified public infrastructure reports, citizen updates, and county authority responses across Kenya.'
-  },
-  map: {
-    title: 'Interactive Issue Map | FixMyCountry Kenya',
-    titleSw: 'Ramani ya Kero | FixMyCountry Kenya',
-    description:
-      'Explore live geo-located infrastructure reports, road hazards, and utility disruptions across all 47 Kenyan counties.'
-  },
-  directory: {
-    title: 'Kenyan Authorities Directory | FixMyCountry Kenya',
-    titleSw: 'Orodha ya Mamlaka | FixMyCountry Kenya',
-    description:
-      'Find official county departments, KeNHA, KURA, KERRA, water utilities, and emergency contacts in Kenya.'
-  },
-  analytics: {
-    title: 'National Civic Analytics | FixMyCountry Kenya',
-    titleSw: 'Takwimu za Kitaifa | FixMyCountry Kenya',
-    description:
-      'View county resolution rates, category trends, and agency response benchmarks across Kenya.'
-  },
-  'how-it-works': {
-    title: 'How It Works | FixMyCountry Kenya',
-    titleSw: 'Jinsi Inavyofanya Kazi | FixMyCountry Kenya',
-    description:
-      'Learn how to document civic defects, match responsible Kenyan agencies, choose anonymity, and verify completed repairs.'
-  },
-  about: {
-    title: 'About Us & Data Protection | FixMyCountry Kenya',
-    titleSw: 'Kuhusu Sisi na Ulinzi wa Data | FixMyCountry Kenya',
-    description:
-      'Discover FixMyCountry\'s independent civic mission, Kenyan Data Protection Act alignment, and citizen privacy safeguards.'
-  },
-  anonymous: {
-    title: 'Confidential & Whistleblower Portal | FixMyCountry Kenya',
-    titleSw: 'Lango la Ripoti za Siri | FixMyCountry Kenya',
-    description:
-      'Submit anonymous or strictly confidential civic, safety, and anti-corruption reports with tracking code protection.'
-  },
-  terms: {
-    title: 'Terms, Conditions & Privacy | FixMyCountry Kenya',
-    titleSw: 'Masharti, Vigezo na Faragha | FixMyCountry Kenya',
-    description:
-      'Read FixMyCountry Kenya\'s terms of service, anonymous reporting protections, and data governance policies.'
-  },
-  admin: {
-    title: 'Admin Moderation Console | FixMyCountry Kenya',
-    titleSw: 'Dashibodi ya Msimamizi | FixMyCountry Kenya',
-    description: 'Platform moderation and administrative controls.',
-    noIndex: true
-  }
-};
-
-function getTabFromPathname(pathname: string): string {
-  const normalized = pathname.replace(/\/+$/, '') || '/';
-  const match = Object.entries(TAB_TO_PATH).find(
-    ([tab, path]) => tab !== 'home' && path === normalized
-  );
-  return match ? match[0] : 'landing';
-}
+import {
+  CANONICAL_ORIGIN,
+  TAB_TO_PATH,
+  ROUTE_SEO_META,
+  RouteTabId,
+  getTabFromPathname
+} from './data/seoRoutes';
 
 function updateMetaTag(selector: string, attribute: 'name' | 'property', key: string, content: string) {
   let el = document.querySelector<HTMLMetaElement>(selector);
@@ -219,7 +137,7 @@ export default function App() {
 
   // Dynamic per-route SEO metadata & canonical www URL sync
   useEffect(() => {
-    const resolvedTab = activeTab === 'home' ? 'landing' : activeTab;
+    const resolvedTab = (activeTab === 'home' ? 'landing' : activeTab) as RouteTabId;
     const seo = ROUTE_SEO_META[resolvedTab] || ROUTE_SEO_META.landing;
     const path = TAB_TO_PATH[resolvedTab] || '/';
     const canonicalUrl = `${CANONICAL_ORIGIN}${path}`;
@@ -227,10 +145,16 @@ export default function App() {
 
     document.title = resolvedTitle;
     updateMetaTag('meta[name="description"]', 'name', 'description', seo.description);
-    updateMetaTag('meta[name="robots"]', 'name', 'robots', seo.noIndex ? 'noindex, nofollow' : 'index, follow');
+    updateMetaTag(
+      'meta[name="robots"]',
+      'name',
+      'robots',
+      seo.noIndex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'
+    );
     updateMetaTag('meta[property="og:title"]', 'property', 'og:title', resolvedTitle);
     updateMetaTag('meta[property="og:description"]', 'property', 'og:description', seo.description);
     updateMetaTag('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+    updateMetaTag('meta[name="twitter:url"]', 'name', 'twitter:url', canonicalUrl);
     updateMetaTag('meta[name="twitter:title"]', 'name', 'twitter:title', resolvedTitle);
     updateMetaTag('meta[name="twitter:description"]', 'name', 'twitter:description', seo.description);
 
@@ -993,13 +917,18 @@ export default function App() {
                       Sign In with Password
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('landing')}
-                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 hover:underline"
+                  <a
+                    href={TAB_TO_PATH.landing}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('landing');
+                      }
+                    }}
+                    className="inline-block text-xs font-semibold text-slate-500 hover:text-slate-800 hover:underline"
                   >
                     Return to Home
-                  </button>
+                  </a>
                 </div>
               </div>
             )
@@ -1083,13 +1012,18 @@ export default function App() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-10">
             {/* Brand & Mission */}
             <div className="lg:col-span-5 space-y-3">
-              <button
-                type="button"
-                onClick={() => navigateToTab('landing')}
-                className="font-extrabold text-teal-800 font-serif text-lg tracking-tight hover:opacity-90 transition-opacity"
+              <a
+                href={TAB_TO_PATH.landing}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    e.preventDefault();
+                    navigateToTab('landing');
+                  }
+                }}
+                className="inline-block font-extrabold text-teal-800 font-serif text-lg tracking-tight hover:opacity-90 transition-opacity"
               >
                 FixMyCountry
-              </button>
+              </a>
               <p className="text-xs text-slate-600 leading-relaxed max-w-sm">
                 {language === 'sw'
                   ? 'Jukwaa huru la wananchi la kuripoti kero za miundombinu, kuunganisha na mamlaka husika, na kufuatilia utatuzi kwa uwazi katika kaunti zote 47.'
@@ -1113,40 +1047,60 @@ export default function App() {
               </h3>
               <ul className="space-y-2.5 text-xs text-slate-600">
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('feed')}
+                  <a
+                    href={TAB_TO_PATH.feed}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('feed');
+                      }
+                    }}
                     className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
                   >
                     {language === 'sw' ? 'Ripoti za Umma' : 'Public Feed'}
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('map')}
+                  <a
+                    href={TAB_TO_PATH.map}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('map');
+                      }
+                    }}
                     className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
                   >
                     {language === 'sw' ? 'Ramani ya Kero' : 'Interactive Map'}
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('directory')}
+                  <a
+                    href={TAB_TO_PATH.directory}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('directory');
+                      }
+                    }}
                     className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
                   >
                     {language === 'sw' ? 'Orodha ya Mamlaka' : 'Authority Directory'}
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('analytics')}
+                  <a
+                    href={TAB_TO_PATH.analytics}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('analytics');
+                      }
+                    }}
                     className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
                   >
                     {language === 'sw' ? 'Takwimu za Kitaifa' : 'Civic Analytics'}
-                  </button>
+                  </a>
                 </li>
               </ul>
             </div>
@@ -1158,40 +1112,60 @@ export default function App() {
               </h3>
               <ul className="space-y-2.5 text-xs text-slate-600">
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('how-it-works')}
+                  <a
+                    href={TAB_TO_PATH['how-it-works']}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('how-it-works');
+                      }
+                    }}
                     className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
                   >
                     {language === 'sw' ? 'Jinsi Inavyofanya Kazi' : 'How It Works'}
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('anonymous')}
+                  <a
+                    href={TAB_TO_PATH.anonymous}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('anonymous');
+                      }
+                    }}
                     className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
                   >
                     {language === 'sw' ? 'Lango la Ripoti za Siri' : 'Confidential Reporting'}
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('about')}
+                  <a
+                    href={TAB_TO_PATH.about}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('about');
+                      }
+                    }}
                     className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
                   >
                     {language === 'sw' ? 'Kuhusu Sisi' : 'About Us'}
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('terms')}
+                  <a
+                    href={TAB_TO_PATH.terms}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateToTab('terms');
+                      }
+                    }}
                     className="hover:text-teal-700 hover:underline transition-colors whitespace-nowrap"
                   >
                     {language === 'sw' ? 'Masharti na Vigezo' : 'Terms & Conditions'}
-                  </button>
+                  </a>
                 </li>
               </ul>
             </div>
@@ -1222,13 +1196,18 @@ export default function App() {
                 </li>
                 {isAdmin && (
                   <li>
-                    <button
-                      type="button"
-                      onClick={() => navigateToTab('admin')}
+                    <a
+                      href={TAB_TO_PATH.admin}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                          e.preventDefault();
+                          navigateToTab('admin');
+                        }
+                      }}
                       className="text-teal-700 font-semibold hover:underline transition-colors whitespace-nowrap"
                     >
                       Admin Moderation
-                    </button>
+                    </a>
                   </li>
                 )}
               </ul>
