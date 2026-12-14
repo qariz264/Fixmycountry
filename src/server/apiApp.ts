@@ -1,10 +1,11 @@
 import express from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { INITIAL_AUTHORITIES, INITIAL_REPORTS, KENYA_COUNTIES } from '../data/initialData.js';
 import { KENYAN_LOCATION_SUGGESTIONS, resolveKenyanCoordinates } from '../data/kenyanLocations.js';
-import { getAuthorityForCategory, detectRoadAuthority } from '../utils/authorityMatcher.js';
+import { filterActiveReports, getAuthorityForCategory, detectRoadAuthority } from '../utils/authorityMatcher.js';
 import { IssueReport, IssueCategory, UrgencyLevel, AuthorityInfo, AnalyticsStats } from '../types.js';
 import { computeAnalyticsStats } from '../utils/analytics.js';
 import { PUBLIC_INDEXABLE_ROUTES } from '../data/seoRoutes.js';
@@ -1320,16 +1321,185 @@ apiApp.get('/api/authorities', (req, res) => {
 });
 
 const ADMIN_EMAIL = 'stephenkariuki955@gmail.com';
-const FIREBASE_PROJECT_ID = 'mesmerizing-xenolalia-9sjh2';
+const DEFAULT_FIREBASE_PROJECT_ID = 'mesmerizing-xenolalia-9sjh2';
+const DEFAULT_FIRESTORE_DB_ID = 'ai-studio-fixmycountry-7ff76fd1-f6cd-4c8f-bb06-9963e9b0a362';
 const PUBLIC_STATS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const PUBLIC_STATS_FILE_PATH = '/tmp/fmc_public_stats.json';
+const PUBLIC_REPORTS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes shared CDN/server cache
+const PUBLIC_REPORTS_FILE_PATH = '/tmp/fmc_public_reports.json';
+const FIRESTORE_QUOTA_BACKOFF_MS = 5 * 60 * 1000; // 5 minute cooldown after 429 quota hit
 const ADMIN_STATS_REFRESH_COOLDOWN_MS = 15 * 1000; // 15 seconds rate limit
+
+interface FirebaseRestConfig {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+}
+
+let cachedFirebaseRestConfig: FirebaseRestConfig | null = null;
+function getFirebaseRestConfig(): FirebaseRestConfig {
+  if (cachedFirebaseRestConfig) return cachedFirebaseRestConfig;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      cachedFirebaseRestConfig = {
+        projectId: String(parsed.projectId || DEFAULT_FIREBASE_PROJECT_ID),
+        firestoreDatabaseId: String(parsed.firestoreDatabaseId || DEFAULT_FIRESTORE_DB_ID),
+        apiKey: String(parsed.apiKey || '')
+      };
+      return cachedFirebaseRestConfig;
+    }
+  } catch {
+    // Fall back to defaults
+  }
+  cachedFirebaseRestConfig = {
+    projectId: DEFAULT_FIREBASE_PROJECT_ID,
+    firestoreDatabaseId: DEFAULT_FIRESTORE_DB_ID,
+    apiKey: ''
+  };
+  return cachedFirebaseRestConfig;
+}
+
+const FIREBASE_PROJECT_ID = getFirebaseRestConfig().projectId;
+
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('arrayValue' in val) {
+    const values = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return values.map((item: any) => decodeFirestoreRestValue(item));
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function decodeFirestoreRestDocument(docObj: any): { id: string; data: Record<string, any> } | null {
+  if (!docObj || typeof docObj !== 'object' || typeof docObj.name !== 'string') return null;
+  const parts = docObj.name.split('/');
+  const id = parts[parts.length - 1] || '';
+  const fields = docObj.fields || {};
+  const data: Record<string, any> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    data[k] = decodeFirestoreRestValue(v);
+  }
+  return { id, data };
+}
+
+function mapServerRestDocToIssueReport(raw: Record<string, any>, docId: string): IssueReport {
+  const county = typeof raw.location?.county === 'string' && raw.location.county ? raw.location.county : 'Nairobi';
+  const town = typeof raw.location?.town === 'string' && raw.location.town ? raw.location.town : 'General';
+  const constituency = typeof raw.location?.constituency === 'string' ? raw.location.constituency : '';
+  const ward = typeof raw.location?.ward === 'string' ? raw.location.ward : '';
+  const address = typeof raw.location?.address === 'string' ? raw.location.address : '';
+  const resolvedCoords = resolveKenyanCoordinates(
+    {
+      latitude: raw.location?.latitude,
+      longitude: raw.location?.longitude,
+      county,
+      constituency,
+      ward,
+      town,
+      address
+    },
+    raw.id || docId
+  );
+  const location = {
+    latitude: resolvedCoords.latitude,
+    longitude: resolvedCoords.longitude,
+    county,
+    constituency,
+    ward,
+    town,
+    address
+  };
+  const category = (raw.category || 'Other') as IssueCategory;
+  const matchedAuthority =
+    raw.authority && raw.authority.name && raw.authority.id
+      ? raw.authority
+      : getAuthorityForCategory(category, county, {
+          title: raw.title,
+          description: raw.description,
+          locationText: `${town} ${address} ${ward} ${constituency}`
+        });
+  const refNum = raw.referenceNumber || docId;
+  const description = typeof raw.description === 'string' ? raw.description : '';
+  const photos = Array.isArray(raw.photos)
+    ? raw.photos.filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0)
+    : [];
+
+  return {
+    id: raw.id || docId,
+    referenceNumber: refNum,
+    title: raw.title || `${category} Issue`,
+    description,
+    category,
+    urgency:
+      raw.urgency === 'Low' || raw.urgency === 'Medium' || raw.urgency === 'High' || raw.urgency === 'Critical'
+        ? raw.urgency
+        : 'High',
+    status: raw.status || 'Reported',
+    photos,
+    videoUrl: raw.videoUrl,
+    location,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    reporter: raw.reporter || {
+      id: 'citizen',
+      name: 'Citizen Reporter',
+      username: 'citizen',
+      isAnonymous: false
+    },
+    affectedCount: typeof raw.affectedCount === 'number' ? raw.affectedCount : 1,
+    affectedUserIds: Array.isArray(raw.affectedUserIds) ? raw.affectedUserIds : [],
+    views: typeof raw.views === 'number' ? raw.views : 1,
+    authority: matchedAuthority,
+    complaintTextEn: raw.complaintTextEn || '',
+    complaintTextSw: raw.complaintTextSw || '',
+    aiAnalysis: raw.aiAnalysis || {
+      confidenceScore: 0.95,
+      detectedIssue: `${category} reported in ${town}`,
+      severityRating: 7,
+      urgencyRecommended: 'High',
+      isDuplicateNearby: false,
+      moderationPassed: true,
+      detectedObjects: [category],
+      suggestedCategory: category,
+      summary: 'Civic issue verified for public transparency and statutory authority routing.'
+    },
+    timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
+    comments: Array.isArray(raw.comments) ? raw.comments : [],
+    resolutionDetails: raw.resolutionDetails,
+    isFlaggedSpam: raw.isFlaggedSpam,
+    sensitivityLevel: raw.sensitivityLevel,
+    isConfidential: Boolean(raw.isConfidential),
+    confidentialTrackingCode: raw.confidentialTrackingCode,
+    targetProtectionAgencies: raw.targetProtectionAgencies
+  };
+}
 
 interface ServerCachedAnalytics {
   stats: AnalyticsStats;
   lastUpdated: string;
   source: 'server-cache' | 'admin-refresh';
   updatedBy?: string;
+}
+
+interface ServerCachedReports {
+  reports: IssueReport[];
+  fetchedAt: number;
 }
 
 function isValidAnalyticsStatsPayload(val: unknown): val is AnalyticsStats {
@@ -1389,8 +1559,185 @@ function persistPublicStatsToDisk(snapshot: ServerCachedAnalytics): void {
   }
 }
 
+function loadPersistedPublicReports(): ServerCachedReports | null {
+  try {
+    if (!fs.existsSync(PUBLIC_REPORTS_FILE_PATH)) return null;
+    const raw = fs.readFileSync(PUBLIC_REPORTS_FILE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      Array.isArray(parsed.reports) &&
+      typeof parsed.fetchedAt === 'number' &&
+      Number.isFinite(parsed.fetchedAt)
+    ) {
+      return {
+        reports: parsed.reports,
+        fetchedAt: parsed.fetchedAt
+      };
+    }
+  } catch {
+    // Ignore corrupt or unavailable /tmp file
+  }
+  return null;
+}
+
+function persistPublicReportsToDisk(snapshot: ServerCachedReports): void {
+  try {
+    fs.writeFileSync(PUBLIC_REPORTS_FILE_PATH, JSON.stringify(snapshot), 'utf8');
+  } catch {
+    // Ignore read-only or size limits
+  }
+}
+
 let cachedPublicStats: ServerCachedAnalytics | null = loadPersistedPublicStats();
+let cachedPublicReports: ServerCachedReports | null = loadPersistedPublicReports();
 let lastAdminStatsRefreshMs = 0;
+let firestoreQuotaCooldownUntilMs = 0;
+let inFlightPublicStatsRestFetch: Promise<ServerCachedAnalytics | null> | null = null;
+let inFlightPublicReportsRestFetch: Promise<IssueReport[] | null> | null = null;
+
+function isQuotaRestFailure(status: number, bodyText: string): boolean {
+  if (status === 429) return true;
+  const lower = bodyText.toLowerCase();
+  return (
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('free daily')
+  );
+}
+
+async function fetchAnalyticsCacheFromFirestoreRest(): Promise<ServerCachedAnalytics | null> {
+  if (Date.now() < firestoreQuotaCooldownUntilMs) return null;
+  if (inFlightPublicStatsRestFetch) return inFlightPublicStatsRestFetch;
+
+  inFlightPublicStatsRestFetch = (async () => {
+    try {
+      const cfg = getFirebaseRestConfig();
+      const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        cfg.projectId
+      )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/publicCache/analytics${keyParam}`;
+
+      const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        if (isQuotaRestFailure(res.status, text)) {
+          firestoreQuotaCooldownUntilMs = Date.now() + FIRESTORE_QUOTA_BACKOFF_MS;
+        }
+        return null;
+      }
+
+      const rawDoc = await res.json();
+      const decoded = decodeFirestoreRestDocument(rawDoc);
+      if (!decoded) return null;
+
+      const d = decoded.data;
+      const statsCandidate: AnalyticsStats = {
+        totalReports: Number(d.totalReports ?? 0),
+        reportsSent: Number(d.reportsSent ?? 0),
+        reportsResolved: Number(d.reportsResolved ?? 0),
+        countiesCovered: Number(d.countiesCovered ?? 0),
+        activeUsers: Number(d.activeUsers ?? 0),
+        avgResolutionDays: Number(d.avgResolutionDays ?? 0),
+        resolutionRatePercent: Number(d.resolutionRatePercent ?? 0),
+        topCounties: Array.isArray(d.topCounties) ? d.topCounties : [],
+        categoryBreakdown: Array.isArray(d.categoryBreakdown) ? d.categoryBreakdown : [],
+        authorityRankings: Array.isArray(d.authorityRankings) ? d.authorityRankings : []
+      };
+
+      if (!isValidAnalyticsStatsPayload(statsCandidate)) return null;
+      const lastUpdated =
+        typeof d.lastUpdated === 'string' && Number.isFinite(Date.parse(d.lastUpdated))
+          ? d.lastUpdated
+          : new Date().toISOString();
+
+      const snapshot: ServerCachedAnalytics = {
+        stats: statsCandidate,
+        lastUpdated,
+        source: 'server-cache'
+      };
+      cachedPublicStats = snapshot;
+      persistPublicStatsToDisk(snapshot);
+      return snapshot;
+    } catch {
+      return null;
+    } finally {
+      inFlightPublicStatsRestFetch = null;
+    }
+  })();
+
+  return inFlightPublicStatsRestFetch;
+}
+
+async function fetchPublicReportsFromFirestoreRest(): Promise<IssueReport[] | null> {
+  if (Date.now() < firestoreQuotaCooldownUntilMs) return null;
+  if (inFlightPublicReportsRestFetch) return inFlightPublicReportsRestFetch;
+
+  inFlightPublicReportsRestFetch = (async () => {
+    try {
+      const cfg = getFirebaseRestConfig();
+      const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        cfg.projectId
+      )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents:runQuery${keyParam}`;
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'reports' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'isConfidential' },
+                op: 'EQUAL',
+                value: { booleanValue: false }
+              }
+            },
+            limit: 20
+          }
+        }),
+        signal: AbortSignal.timeout(5500)
+      });
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        if (isQuotaRestFailure(res.status, text)) {
+          firestoreQuotaCooldownUntilMs = Date.now() + FIRESTORE_QUOTA_BACKOFF_MS;
+        }
+        return null;
+      }
+
+      const rows = (await res.json()) as any[];
+      if (!Array.isArray(rows)) return null;
+
+      const parsedReports: IssueReport[] = [];
+      for (const row of rows) {
+        if (!row?.document) continue;
+        const decoded = decodeFirestoreRestDocument(row.document);
+        if (!decoded) continue;
+        if (/^rep-(d|diag)-/i.test(decoded.id)) continue;
+        parsedReports.push(mapServerRestDocToIssueReport(decoded.data, decoded.id));
+      }
+
+      const active = filterActiveReports(parsedReports) as IssueReport[];
+      active.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+      cachedPublicReports = {
+        reports: active,
+        fetchedAt: Date.now()
+      };
+      persistPublicReportsToDisk(cachedPublicReports);
+      return active;
+    } catch {
+      return null;
+    } finally {
+      inFlightPublicReportsRestFetch = null;
+    }
+  })();
+
+  return inFlightPublicReportsRestFetch;
+}
 
 // Google x509 public certificate cache for verifying Firebase ID tokens without firebase-admin
 let cachedGoogleCerts: Record<string, string> = {};
@@ -1581,33 +1928,159 @@ Sitemap: ${origin}/sitemap.xml
   res.status(200).send(robotsTxt);
 });
 
-apiApp.get('/api/public-stats', (req, res) => {
-  res.setHeader(
-    'Cache-Control',
-    'public, max-age=300, s-maxage=86400, stale-while-revalidate=86400'
-  );
+apiApp.get('/api/public-stats', async (req, res) => {
+  const now = Date.now();
+  let current = cachedPublicStats;
+  const currentUpdatedMs = current ? Date.parse(current.lastUpdated) : 0;
+  const isCurrentFresh =
+    Boolean(current) &&
+    Number.isFinite(currentUpdatedMs) &&
+    now - currentUpdatedMs < PUBLIC_STATS_CACHE_TTL_MS;
 
-  if (!cachedPublicStats) {
+  if (!isCurrentFresh) {
+    const fetchedCompact = await fetchAnalyticsCacheFromFirestoreRest();
+    if (fetchedCompact) {
+      current = fetchedCompact;
+    }
+  }
+
+  if (current) {
+    const updatedMs = Date.parse(current.lastUpdated);
+    const isFresh = Number.isFinite(updatedMs) && Date.now() - updatedMs < PUBLIC_STATS_CACHE_TTL_MS;
+    res.setHeader(
+      'Cache-Control',
+      'public, max-age=300, s-maxage=86400, stale-while-revalidate=86400'
+    );
     return res.json({
-      available: false,
-      stats: null,
-      lastUpdated: null,
+      available: true,
+      stats: current.stats,
+      lastUpdated: current.lastUpdated,
+      source: current.source,
+      isFresh,
+      ttlMs: PUBLIC_STATS_CACHE_TTL_MS
+    });
+  }
+
+  // Fallback: compute read-only baseline from already-cached public reports if available (0 extra reads)
+  const fallbackReports = cachedPublicReports?.reports || [];
+  if (fallbackReports.length > 0) {
+    const computed = computeAnalyticsStats(fallbackReports, authoritiesStore);
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+    return res.json({
+      available: true,
+      stats: computed,
+      lastUpdated: new Date(cachedPublicReports!.fetchedAt).toISOString(),
+      source: 'server-cache',
       isFresh: false,
       ttlMs: PUBLIC_STATS_CACHE_TTL_MS
     });
   }
 
-  const updatedMs = Date.parse(cachedPublicStats.lastUpdated);
-  const isFresh = Number.isFinite(updatedMs) && Date.now() - updatedMs < PUBLIC_STATS_CACHE_TTL_MS;
-
+  res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30');
   return res.json({
-    available: true,
-    stats: cachedPublicStats.stats,
-    lastUpdated: cachedPublicStats.lastUpdated,
-    source: cachedPublicStats.source,
-    isFresh,
+    available: false,
+    stats: null,
+    lastUpdated: null,
+    isFresh: false,
+    quotaCooldownActive: Date.now() < firestoreQuotaCooldownUntilMs,
     ttlMs: PUBLIC_STATS_CACHE_TTL_MS
   });
+});
+
+apiApp.get('/api/public-reports', async (req, res) => {
+  const now = Date.now();
+  const isCacheFresh =
+    Boolean(cachedPublicReports) &&
+    now - (cachedPublicReports?.fetchedAt || 0) < PUBLIC_REPORTS_CACHE_TTL_MS;
+
+  if (!isCacheFresh) {
+    await fetchPublicReportsFromFirestoreRest();
+  }
+
+  if (cachedPublicReports && cachedPublicReports.reports.length > 0) {
+    const freshNow = Date.now() - cachedPublicReports.fetchedAt < PUBLIC_REPORTS_CACHE_TTL_MS;
+    res.setHeader(
+      'Cache-Control',
+      freshNow
+        ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600'
+        : 'public, max-age=30, s-maxage=120, stale-while-revalidate=3600'
+    );
+    return res.json({
+      available: true,
+      reports: cachedPublicReports.reports,
+      fetchedAt: new Date(cachedPublicReports.fetchedAt).toISOString(),
+      quotaFallback: !freshNow && Date.now() < firestoreQuotaCooldownUntilMs
+    });
+  }
+
+  res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30');
+  return res.json({
+    available: false,
+    reports: [],
+    quotaExceeded: Date.now() < firestoreQuotaCooldownUntilMs
+  });
+});
+
+apiApp.post('/api/public-reports/sync-doc', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const reportId = typeof req.body?.reportId === 'string' ? req.body.reportId.trim() : '';
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(reportId)) {
+    return res.status(400).json({ error: 'Invalid reportId.' });
+  }
+  if (Date.now() < firestoreQuotaCooldownUntilMs) {
+    return res.json({ synced: false, quotaCooldownActive: true });
+  }
+
+  try {
+    const cfg = getFirebaseRestConfig();
+    const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/reports/${encodeURIComponent(
+      reportId
+    )}${keyParam}`;
+    const docRes = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!docRes.ok) {
+      const text = await docRes.text().catch(() => '');
+      if (isQuotaRestFailure(docRes.status, text)) {
+        firestoreQuotaCooldownUntilMs = Date.now() + FIRESTORE_QUOTA_BACKOFF_MS;
+      }
+      return res.json({ synced: false });
+    }
+    const rawDoc = await docRes.json();
+    const decoded = decodeFirestoreRestDocument(rawDoc);
+    if (!decoded || decoded.data.isConfidential === true) {
+      return res.json({ synced: false });
+    }
+    const mapped = mapServerRestDocToIssueReport(decoded.data, decoded.id);
+    const prev = cachedPublicReports?.reports || [];
+    const next = filterActiveReports([mapped, ...prev.filter((r) => r.id !== mapped.id)]) as IssueReport[];
+    next.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    cachedPublicReports = {
+      reports: next.slice(0, 30),
+      fetchedAt: Date.now()
+    };
+    persistPublicReportsToDisk(cachedPublicReports);
+    return res.json({ synced: true });
+  } catch {
+    return res.json({ synced: false });
+  }
+});
+
+apiApp.post('/api/public-reports/remove-doc', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const authCheck = await requireVerifiedAdmin(req, res);
+  if (!authCheck.valid) return;
+
+  const reportId = typeof req.body?.reportId === 'string' ? req.body.reportId.trim() : '';
+  if (reportId && cachedPublicReports) {
+    cachedPublicReports = {
+      reports: cachedPublicReports.reports.filter((r) => r.id !== reportId),
+      fetchedAt: cachedPublicReports.fetchedAt
+    };
+    persistPublicReportsToDisk(cachedPublicReports);
+  }
+  return res.json({ removed: true });
 });
 
 apiApp.post('/api/admin/refresh-stats', async (req, res) => {

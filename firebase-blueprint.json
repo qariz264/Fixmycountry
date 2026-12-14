@@ -270,6 +270,53 @@
         }
       },
       "required": ["email", "createdAt"]
+    },
+    "PublicAnalyticsCache": {
+      "title": "PublicAnalyticsCache",
+      "description": "Compact (~2 KB) precomputed national civic analytics summary read in a single Firestore read unit.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "lastUpdated": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "totalReports": { "type": "integer" },
+        "reportsSent": { "type": "integer" },
+        "reportsResolved": { "type": "integer" },
+        "countiesCovered": { "type": "integer" },
+        "activeUsers": { "type": "integer" },
+        "avgResolutionDays": { "type": "number" },
+        "resolutionRatePercent": { "type": "number" },
+        "topCounties": { "type": "array" },
+        "categoryBreakdown": { "type": "array" },
+        "authorityRankings": { "type": "array" }
+      },
+      "required": [
+        "id",
+        "lastUpdated",
+        "updatedAt",
+        "totalReports",
+        "reportsSent",
+        "reportsResolved",
+        "countiesCovered",
+        "activeUsers",
+        "avgResolutionDays",
+        "resolutionRatePercent",
+        "topCounties",
+        "categoryBreakdown",
+        "authorityRankings"
+      ]
     }
   },
   "firestore": {
@@ -284,6 +331,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Verified platform administrator UID registry."
+    },
+    "/publicCache/{cacheId}": {
+      "schema": { "$ref": "#/entities/PublicAnalyticsCache" },
+      "description": "Compact precomputed public summary snapshots (analytics) avoiding full-collection reads."
     }
   }
 }

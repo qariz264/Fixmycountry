@@ -19,6 +19,7 @@ import {
 import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase';
 import {
   AiAnalysisResult,
+  AnalyticsStats,
   AuthorityInfo,
   CommentEntry,
   ComplaintStatus,
@@ -578,6 +579,103 @@ export async function fetchAnalyticsReportsFromFirestore(): Promise<IssueReport[
   })();
 
   return inFlightAnalyticsFetch;
+}
+
+/**
+ * Reads only the single ~2 KB precomputed publicCache/analytics summary document (1 read unit).
+ */
+export async function fetchAnalyticsCacheDocFromFirestore(): Promise<{
+  stats: AnalyticsStats;
+  lastUpdated: string;
+} | null> {
+  const docPath = 'publicCache/analytics';
+  try {
+    const snap = await getDoc(doc(db, 'publicCache', 'analytics'));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as Record<string, any>;
+    const lastUpdated =
+      typeof raw.lastUpdated === 'string' && Number.isFinite(Date.parse(raw.lastUpdated))
+        ? raw.lastUpdated
+        : toIsoString(raw.updatedAt);
+
+    const stats: AnalyticsStats = {
+      totalReports: Math.max(0, Math.round(Number(raw.totalReports ?? 0) || 0)),
+      reportsSent: Math.max(0, Math.round(Number(raw.reportsSent ?? 0) || 0)),
+      reportsResolved: Math.max(0, Math.round(Number(raw.reportsResolved ?? 0) || 0)),
+      countiesCovered: Math.max(0, Math.round(Number(raw.countiesCovered ?? 0) || 0)),
+      activeUsers: Math.max(0, Math.round(Number(raw.activeUsers ?? 0) || 0)),
+      avgResolutionDays: Math.max(0, Number(raw.avgResolutionDays ?? 0) || 0),
+      resolutionRatePercent: Math.max(0, Number(raw.resolutionRatePercent ?? 0) || 0),
+      topCounties: Array.isArray(raw.topCounties) ? raw.topCounties : [],
+      categoryBreakdown: Array.isArray(raw.categoryBreakdown) ? raw.categoryBreakdown : [],
+      authorityRankings: Array.isArray(raw.authorityRankings) ? raw.authorityRankings : []
+    };
+
+    return { stats, lastUpdated };
+  } catch (error: any) {
+    const code = typeof error?.code === 'string' ? error.code : '';
+    // Under `resource != null` rule, a non-existent publicCache/analytics returns permission-denied or not-found.
+    if (code === 'permission-denied' || code === 'not-found') {
+      return null;
+    }
+    if (isFirestoreQuotaError(error)) {
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+/**
+ * Admin-only: persists the compact precomputed analytics summary (~2 KB) to publicCache/analytics
+ * so future server/visitor reads consume at most 1 read unit instead of scanning 100 full report docs.
+ */
+export async function saveAnalyticsCacheDocToFirestore(
+  stats: AnalyticsStats,
+  lastUpdated = new Date().toISOString()
+): Promise<void> {
+  const docPath = 'publicCache/analytics';
+  const cleanUpdatedIso = Number.isFinite(Date.parse(lastUpdated))
+    ? new Date(lastUpdated).toISOString().slice(0, 64)
+    : new Date().toISOString();
+
+  const payload = {
+    id: 'analytics',
+    lastUpdated: cleanUpdatedIso,
+    updatedAt: serverTimestamp(),
+    totalReports: Math.max(0, Math.round(Number(stats.totalReports) || 0)),
+    reportsSent: Math.max(0, Math.round(Number(stats.reportsSent) || 0)),
+    reportsResolved: Math.max(0, Math.round(Number(stats.reportsResolved) || 0)),
+    countiesCovered: Math.max(0, Math.round(Number(stats.countiesCovered) || 0)),
+    activeUsers: Math.max(0, Math.round(Number(stats.activeUsers) || 0)),
+    avgResolutionDays: Math.max(0, Number(stats.avgResolutionDays) || 0),
+    resolutionRatePercent: Math.max(0, Number(stats.resolutionRatePercent) || 0),
+    topCounties: Array.isArray(stats.topCounties)
+      ? stats.topCounties.slice(0, 47).map((item) => ({
+          county: clampStr(item?.county, 100, 'Unknown'),
+          count: Math.max(0, Math.round(Number(item?.count) || 0))
+        }))
+      : [],
+    categoryBreakdown: Array.isArray(stats.categoryBreakdown)
+      ? stats.categoryBreakdown.slice(0, 50).map((item) => ({
+          category: clampStr(item?.category, 100, 'Other'),
+          count: Math.max(0, Math.round(Number(item?.count) || 0))
+        }))
+      : [],
+    authorityRankings: Array.isArray(stats.authorityRankings)
+      ? stats.authorityRankings.slice(0, 100).map((item) => ({
+          name: clampStr(item?.name, 200, 'Authority'),
+          responseRate: Math.max(0, Number(item?.responseRate) || 0),
+          avgDays: Math.max(0, Number(item?.avgDays) || 0),
+          totalHandled: Math.max(0, Math.round(Number(item?.totalHandled) || 0))
+        }))
+      : []
+  };
+
+  try {
+    await setDoc(doc(db, 'publicCache', 'analytics'), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
 }
 
 export async function fetchMorePublicReportsFromFirestore(): Promise<{

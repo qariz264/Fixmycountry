@@ -179,12 +179,24 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isAutomatedCrawler(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  if ((navigator as any).webdriver === true) return true;
+  const ua = navigator.userAgent || '';
+  return /bot|googlebot|google-inspectiontool|adsbot-google|apis-google|mediapartners-google|crawler|spider|bingbot|duckduckbot|yandex|baiduspider|slurp|facebookexternalhit|twitterbot|linkedinbot|whatsapp|lighthouse|pagespeed|headlesschrome|ptst/i.test(
+    ua
+  );
+}
+
 let connectionTested = false;
 
 async function testConnection() {
   if (connectionTested) return;
   connectionTested = true;
   try {
+    if (isAutomatedCrawler()) {
+      return;
+    }
     if (typeof window !== 'undefined' && window.sessionStorage?.getItem('fmc_fb_tested') === '1') {
       return;
     }

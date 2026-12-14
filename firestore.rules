@@ -208,6 +208,36 @@ service cloud.firestore {
       data.targetProtectionAgencies[0] is string;
     }
 
+    function isValidPublicAnalyticsCache(data, cacheId) {
+      return data.keys().hasAll([
+        'id', 'lastUpdated', 'updatedAt', 'totalReports', 'reportsSent', 'reportsResolved',
+        'countiesCovered', 'activeUsers', 'avgResolutionDays', 'resolutionRatePercent',
+        'topCounties', 'categoryBreakdown', 'authorityRankings'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'lastUpdated', 'updatedAt', 'totalReports', 'reportsSent', 'reportsResolved',
+        'countiesCovered', 'activeUsers', 'avgResolutionDays', 'resolutionRatePercent',
+        'topCounties', 'categoryBreakdown', 'authorityRankings'
+      ]) &&
+      data.id == cacheId &&
+      data.id == 'analytics' &&
+      data.lastUpdated is string && data.lastUpdated.size() >= 10 && data.lastUpdated.size() <= 64 &&
+      data.updatedAt is timestamp &&
+      data.totalReports is int && data.totalReports >= 0 &&
+      data.reportsSent is int && data.reportsSent >= 0 &&
+      data.reportsResolved is int && data.reportsResolved >= 0 &&
+      data.countiesCovered is int && data.countiesCovered >= 0 &&
+      data.activeUsers is int && data.activeUsers >= 0 &&
+      data.avgResolutionDays is number && data.avgResolutionDays >= 0 &&
+      data.resolutionRatePercent is number && data.resolutionRatePercent >= 0 &&
+      data.topCounties is list && data.topCounties.size() <= 47 &&
+      (data.topCounties.size() == 0 || data.topCounties[0] is map) &&
+      data.categoryBreakdown is list && data.categoryBreakdown.size() <= 50 &&
+      (data.categoryBreakdown.size() == 0 || data.categoryBreakdown[0] is map) &&
+      data.authorityRankings is list && data.authorityRankings.size() <= 100 &&
+      (data.authorityRankings.size() == 0 || data.authorityRankings[0] is map);
+    }
+
     function isPublicActionUpdate() {
       let changed = incoming().diff(existing()).affectedKeys();
       return existing().status != 'Closed' && (
@@ -286,6 +316,19 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
 
       allow delete: if isValidId(trackingCode) && isAdmin();
+    }
+
+    // Compact precomputed public analytics cache (~2 KB = 1 read unit)
+    match /publicCache/{cacheId} {
+      allow get: if isValidId(cacheId) && cacheId == 'analytics' && resource != null;
+      allow list: if false;
+
+      allow create, update: if isValidId(cacheId) &&
+        isAdmin() &&
+        isValidPublicAnalyticsCache(incoming(), cacheId) &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(cacheId) && isAdmin();
     }
 
     // Admin UID lookup documents

@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth
 import {
   ADMIN_EMAIL,
   auth,
+  isAutomatedCrawler,
   isFirestoreQuotaError,
   isVerifiedFirebaseAdminUser,
   verifyGoogleAdminPopup
@@ -42,6 +43,8 @@ import {
 import {
   fetchPublicReportsFromFirestore,
   fetchAnalyticsReportsFromFirestore,
+  fetchAnalyticsCacheDocFromFirestore,
+  saveAnalyticsCacheDocToFirestore,
   fetchMorePublicReportsFromFirestore,
   hasFreshLocalReportsCache,
   hasMorePublicReportsAvailable,
@@ -296,11 +299,37 @@ export default function App() {
     []
   );
 
-  // 24-Hour Cached Analytics Loader & Automatic 24-Hour Refresh (0 Firestore reads for normal cached visits)
+  const syncServerReportCache = useCallback((reportId: string) => {
+    if (!reportId) return;
+    fetch('/api/public-reports/sync-doc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reportId })
+    }).catch(() => {});
+  }, []);
+
+  const removeServerReportCache = useCallback(async (reportId: string) => {
+    if (!reportId) return;
+    const fbUser = auth.currentUser;
+    if (!isVerifiedFirebaseAdminUser(fbUser) || !fbUser) return;
+    try {
+      const token = await fbUser.getIdToken();
+      await fetch('/api/public-reports/remove-doc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ reportId })
+      });
+    } catch {
+      // Non-blocking cache eviction
+    }
+  }, []);
+
+  // Auth listener & once-per-session authority directory load (0 Firestore reads)
   useEffect(() => {
     let cancelled = false;
-    let dailyTimer: ReturnType<typeof setTimeout> | null = null;
-
     const unsubscribeAuth = onAuthStateChanged(auth, (fbUser) => {
       setFirebaseUser(fbUser);
       if (pendingExpiredIdsRef.current.length > 0) {
@@ -308,24 +337,63 @@ export default function App() {
       }
     });
 
+    fetch('/api/authorities')
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled && Array.isArray(data)) {
+          setAuthorities(data);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      unsubscribeAuth();
+    };
+  }, [attemptAdminPurge]);
+
+  // Route-gated 24-Hour Cached Analytics Loader
+  // Crawlers and non-analytics/non-landing routes trigger 0 Firestore analytics reads.
+  // Only verified administrators run the 100-doc analytics aggregation and seed publicCache/analytics.
+  const analyticsLoadedOnceRef = useRef(false);
+  useEffect(() => {
+    const needsAnalytics =
+      activeTab === 'home' ||
+      activeTab === 'landing' ||
+      activeTab === 'analytics' ||
+      activeTab === 'admin';
+
+    if (!needsAnalytics) return;
+
+    let cancelled = false;
+    let dailyTimer: ReturnType<typeof setTimeout> | null = null;
+    const isAdminSession = isVerifiedFirebaseAdminUser(firebaseUser);
+
+    if (analyticsLoadedOnceRef.current && !isAdminSession) {
+      return;
+    }
+
     const scheduleNextDailyRefresh = (lastUpdatedIso: string | null) => {
+      if (!isAdminSession) return;
       if (dailyTimer) {
         clearTimeout(dailyTimer);
         dailyTimer = null;
       }
       const updatedMs = lastUpdatedIso ? Date.parse(lastUpdatedIso) : 0;
-      const delayMs = Number.isFinite(updatedMs) && updatedMs > 0
-        ? Math.max(60_000, updatedMs + ANALYTICS_CACHE_TTL_MS - Date.now())
-        : ANALYTICS_CACHE_TTL_MS;
+      const delayMs =
+        Number.isFinite(updatedMs) && updatedMs > 0
+          ? Math.max(60_000, updatedMs + ANALYTICS_CACHE_TTL_MS - Date.now())
+          : ANALYTICS_CACHE_TTL_MS;
 
       dailyTimer = setTimeout(() => {
-        if (!cancelled) {
-          void runDailyAnalyticsSync(true);
+        if (!cancelled && isVerifiedFirebaseAdminUser(auth.currentUser)) {
+          void runAdminDailyAnalyticsSync(true);
         }
       }, delayMs);
     };
 
-    const runDailyAnalyticsSync = async (forceCheck = false) => {
+    const runAdminDailyAnalyticsSync = async (forceCheck = false) => {
+      if (!isVerifiedFirebaseAdminUser(auth.currentUser)) return;
       const currentLocal = loadCachedAnalytics();
       if (!forceCheck && isAnalyticsCacheFresh(currentLocal)) {
         scheduleNextDailyRefresh(currentLocal?.lastUpdated || null);
@@ -345,10 +413,20 @@ export default function App() {
         setStats(saved.stats);
         setLastStatsUpdatedAt(saved.lastUpdated);
         setSyncError(null);
+        setAdminQuotaWarning(null);
+        await saveAnalyticsCacheDocToFirestore(saved.stats, saved.lastUpdated).catch((e) => {
+          if (!isFirestoreQuotaError(e)) {
+            console.warn('Compact analytics cache write skipped:', e);
+          }
+        });
         void pushSnapshotToServerIfAdmin(saved.stats, saved.lastUpdated).catch(() => {});
         scheduleNextDailyRefresh(saved.lastUpdated);
-      } catch {
-        // Keep serving previous cached statistics cleanly when Firebase is unavailable
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          setAdminQuotaWarning(
+            'Cloud database daily free read quota has been reached (resets at midnight Pacific). Showing locally cached data.'
+          );
+        }
         if (currentLocal) {
           setStats(currentLocal.stats);
           setLastStatsUpdatedAt(currentLocal.lastUpdated);
@@ -357,31 +435,56 @@ export default function App() {
     };
 
     const initAnalyticsFromCache = async () => {
+      analyticsLoadedOnceRef.current = true;
       let bestSnapshot = loadCachedAnalytics();
 
-      // 1. Check shared CDN-cached endpoint (/api/public-stats) first (0 Firestore reads)
-      try {
-        const res = await fetch('/api/public-stats');
-        if (res.ok) {
-          const serverData = await res.json();
-          if (
-            serverData?.available &&
-            typeof serverData.lastUpdated === 'string' &&
-            isValidAnalyticsStats(serverData.stats)
-          ) {
-            const serverMs = Date.parse(serverData.lastUpdated);
-            const localMs = bestSnapshot ? Date.parse(bestSnapshot.lastUpdated) : 0;
-            if (!bestSnapshot || (Number.isFinite(serverMs) && serverMs >= localMs)) {
-              bestSnapshot = saveCachedAnalytics(
-                serverData.stats,
-                serverData.lastUpdated,
-                'server-cache'
-              );
+      // 1. Check shared CDN-cached endpoint (/api/public-stats) first (0 client Firestore reads)
+      if (!isAnalyticsCacheFresh(bestSnapshot)) {
+        try {
+          const res = await fetch('/api/public-stats');
+          if (res.ok) {
+            const serverData = await res.json();
+            if (
+              serverData?.available &&
+              typeof serverData.lastUpdated === 'string' &&
+              isValidAnalyticsStats(serverData.stats)
+            ) {
+              const serverMs = Date.parse(serverData.lastUpdated);
+              const localMs = bestSnapshot ? Date.parse(bestSnapshot.lastUpdated) : 0;
+              if (!bestSnapshot || (Number.isFinite(serverMs) && serverMs >= localMs)) {
+                bestSnapshot = saveCachedAnalytics(
+                  serverData.stats,
+                  serverData.lastUpdated,
+                  'server-cache'
+                );
+              }
             }
           }
+        } catch {
+          // Ignore network errors; fall back cleanly
         }
-      } catch {
-        // Ignore network errors; fall back cleanly to local cached snapshot
+      }
+
+      if (cancelled) return;
+
+      // 2. If server/local cache had nothing yet and this is a human browser, read ONLY the single ~2 KB compact summary doc (1 read unit)
+      if (!bestSnapshot && !isAutomatedCrawler()) {
+        try {
+          const compactDoc = await fetchAnalyticsCacheDocFromFirestore();
+          if (!cancelled && compactDoc && isValidAnalyticsStats(compactDoc.stats)) {
+            bestSnapshot = saveCachedAnalytics(
+              compactDoc.stats,
+              compactDoc.lastUpdated,
+              'server-cache'
+            );
+          }
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            setAdminQuotaWarning(
+              'Cloud database daily free read quota has been reached (resets at midnight Pacific). Showing locally cached data.'
+            );
+          }
+        }
       }
 
       if (cancelled) return;
@@ -391,33 +494,25 @@ export default function App() {
         setLastStatsUpdatedAt(bestSnapshot.lastUpdated);
       }
 
-      // 2. Reuse cached statistics for 24h; only refresh once every 24h when expired
-      if (isAnalyticsCacheFresh(bestSnapshot)) {
-        scheduleNextDailyRefresh(bestSnapshot?.lastUpdated || null);
-      } else {
-        await runDailyAnalyticsSync(false);
+      // 3. Only verified admin sessions ever perform the 100-doc collection aggregation
+      if (isVerifiedFirebaseAdminUser(auth.currentUser)) {
+        if (isAnalyticsCacheFresh(bestSnapshot)) {
+          scheduleNextDailyRefresh(bestSnapshot?.lastUpdated || null);
+        } else {
+          await runAdminDailyAnalyticsSync(false);
+        }
       }
     };
 
     void initAnalyticsFromCache();
 
-    fetch('/api/authorities')
-      .then((res) => res.json())
-      .then((data) => {
-        if (!cancelled && Array.isArray(data)) {
-          setAuthorities(data);
-        }
-      })
-      .catch(() => {});
-
     return () => {
       cancelled = true;
       if (dailyTimer) clearTimeout(dailyTimer);
-      unsubscribeAuth();
     };
-  }, [attemptAdminPurge, pushSnapshotToServerIfAdmin]);
+  }, [activeTab, firebaseUser, pushSnapshotToServerIfAdmin]);
 
-  // Lazy one-time fetch for report listings (Feed / Map / Home / Admin) only when local report cache is missing or stale
+  // Lazy shared-cache-first report loader (Feed / Map / Home / Anonymous / Admin)
   const reportsLoadedOnceRef = useRef(false);
   useEffect(() => {
     const needsReports =
@@ -437,11 +532,11 @@ export default function App() {
     }
 
     reportsLoadedOnceRef.current = true;
-    fetchPublicReportsFromFirestore((expiredIds) => {
-      pendingExpiredIdsRef.current = expiredIds;
-      attemptAdminPurge(expiredIds);
-    })
-      .then((freshReports) => {
+    let cancelled = false;
+
+    const loadReports = async () => {
+      const applyReports = (freshReports: IssueReport[]) => {
+        if (cancelled) return;
         setReports((prev) => {
           const liveIds = new Set(freshReports.map((r) => r.id));
           const olderLoaded = prev.filter((r) => !liveIds.has(r.id) && r.id.startsWith('rep-'));
@@ -449,13 +544,58 @@ export default function App() {
           merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
           return merged;
         });
-        setHasMoreReports(hasMorePublicReportsAvailable());
+        saveReportsSnapshotCache(freshReports);
         setSelectedReportDetail((prev) =>
           prev ? freshReports.find((r) => r.id === prev.id) || prev : null
         );
         setSyncError(null);
-      })
-      .catch((err) => {
+      };
+
+      // 1. Always try CDN + server-cached /api/public-reports first (0 client Firestore reads)
+      let serverQuotaExceeded = false;
+      try {
+        const res = await fetch('/api/public-reports');
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.available && Array.isArray(data.reports) && data.reports.length > 0) {
+            applyReports(data.reports as IssueReport[]);
+            setHasMoreReports(data.reports.length >= 20);
+            return;
+          }
+          if (data?.quotaExceeded) {
+            serverQuotaExceeded = true;
+          }
+        }
+      } catch {
+        // Fall through for human browsers when server cache endpoint is unreachable
+      }
+
+      if (cancelled) return;
+
+      if (serverQuotaExceeded) {
+        if (cachedReports.length > 0) {
+          setReports(cachedReports);
+        }
+        setAdminQuotaWarning(
+          'Cloud database daily free read quota has been reached (resets at midnight Pacific). Showing locally cached data.'
+        );
+        return;
+      }
+
+      // 2. Never trigger direct client Firestore collection scans from search crawlers/bots
+      if (isAutomatedCrawler()) {
+        return;
+      }
+
+      // 3. Human browser fallback when server cache is cold
+      try {
+        const freshReports = await fetchPublicReportsFromFirestore((expiredIds) => {
+          pendingExpiredIdsRef.current = expiredIds;
+          attemptAdminPurge(expiredIds);
+        });
+        applyReports(freshReports);
+        setHasMoreReports(hasMorePublicReportsAvailable());
+      } catch (err) {
         if (isFirestoreQuotaError(err)) {
           if (cachedReports.length > 0) {
             setReports(cachedReports);
@@ -466,7 +606,14 @@ export default function App() {
           return;
         }
         console.error('Report load notice:', err);
-      });
+      }
+    };
+
+    void loadReports();
+
+    return () => {
+      cancelled = true;
+    };
   }, [activeTab, attemptAdminPurge]);
 
   // Handle Dark Mode Toggle (Forces Light Mode)
@@ -485,9 +632,31 @@ export default function App() {
       ? auth.currentUser!
       : await verifyGoogleAdminPopup();
 
-    const freshReports = await fetchAnalyticsReportsFromFirestore();
+    let freshReports: IssueReport[];
+    try {
+      freshReports = await fetchAnalyticsReportsFromFirestore();
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        const msg =
+          'Cloud database daily free read quota has been reached (resets at midnight Pacific). Showing locally cached data.';
+        setAdminQuotaWarning(msg);
+        throw new Error(msg);
+      }
+      throw err;
+    }
+
     const freshStats = computeAnalyticsStats(freshReports, authoritiesRef.current);
     const nowIso = new Date().toISOString();
+
+    await saveAnalyticsCacheDocToFirestore(freshStats, nowIso).catch((err) => {
+      if (isFirestoreQuotaError(err)) {
+        const msg =
+          'Cloud database daily free quota has been reached while saving the analytics cache.';
+        setAdminQuotaWarning(msg);
+        throw new Error(msg);
+      }
+      console.warn('Compact analytics cache doc write warning:', err);
+    });
 
     const token = await fbUser.getIdToken();
     const response = await fetch('/api/admin/refresh-stats', {
@@ -517,6 +686,7 @@ export default function App() {
     setReports(freshReports);
     setHasMoreReports(hasMorePublicReportsAvailable());
     setSyncError(null);
+    setAdminQuotaWarning(null);
   };
 
   const handleLoadMoreReports = async () => {
@@ -553,6 +723,7 @@ export default function App() {
         saveReportsSnapshotCache(next);
         return next;
       });
+      syncServerReportCache(created.id);
     }
     return created;
   };
@@ -650,6 +821,7 @@ export default function App() {
           prev ? { ...prev, status: 'Resolved', resolutionDetails, timeline } : null
         );
       }
+      syncServerReportCache(reportId);
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         setAdminQuotaWarning(
@@ -716,6 +888,7 @@ export default function App() {
         saveReportsSnapshotCache(next);
         return next;
       });
+      syncServerReportCache(reportId);
     } catch (err) {
       console.error('Failed to update report status:', err);
       setSyncError(
@@ -738,6 +911,7 @@ export default function App() {
         setSelectedReportDetail(null);
       }
       setSyncError(null);
+      void removeServerReportCache(reportId);
     } catch (err) {
       console.error('Failed to delete report:', err);
       if (isFirestoreQuotaError(err)) {

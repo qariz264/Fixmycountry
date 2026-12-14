@@ -7,6 +7,7 @@
 4. **Temporal Integrity**: `createdAt` and `updatedAt` MUST equal `request.time` on creation; `createdAt` is immutable on update and `updatedAt == request.time`.
 5. **Action-Based Updates & Terminal Locking**: Updates on `/reports/{reportId}` only permit explicitly allowlisted fields (`affectedCount/affectedUserIds`, `views`, `comments`, `status/resolutionDetails/timeline` for resolution, or `isAdmin()` moderation). Once `status == 'Closed'`, non-admin updates are blocked.
 6. **Privilege Protection**: `allow delete` is restricted exclusively to `isAdmin()`, where `isAdmin()` requires `request.auth != null` and either `exists(/databases/$(database)/documents/admins/$(request.auth.uid))` or verified admin email (`stephenkariuki955@gmail.com` with `email_verified == true`).
+7. **Compact Summary Isolation**: `/publicCache/{cacheId}` only exposes `get` for `cacheId == 'analytics'` (`allow list: if false`) and restricts `create`/`update`/`delete` strictly to `isAdmin()` with bounded fields and `updatedAt == request.time`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
 1. **Confidential Leak into Public Feed**: Create on `/reports/r1` with `isConfidential: true` -> DENIED.
@@ -21,3 +22,4 @@
 10. **Array Bombing**: Create/update `/reports/r1` with `photos` array of length 20 -> DENIED (`photos.size() <= 4`).
 11. **Value Type Poisoning**: Update `/reports/r1` setting `affectedCount: "many"` (string instead of int) -> DENIED (`isValidPublicReport`).
 12. **Blanket Query Without Confidentiality Filter**: `list` on `/reports` without `where('isConfidential', '==', false)` -> DENIED (`existing().isConfidential == false`).
+13. **Unauthorized Public Cache Tampering**: Non-admin `create`/`update` or `list` on `/publicCache/analytics` -> DENIED.

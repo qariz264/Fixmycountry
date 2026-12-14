@@ -13,6 +13,7 @@ import {
   Check
 } from 'lucide-react';
 import { AnalyticsStats } from '../types';
+import { isFirestoreQuotaError } from '../firebase';
 
 interface AnalyticsDashboardProps {
   stats: AnalyticsStats;
@@ -57,12 +58,23 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     try {
       await onRefreshLiveStats();
     } catch (err: any) {
-      setRefreshError(
-        err?.message ||
-          (isSw
-            ? 'Imeshindwa kusasisha takwimu za moja kwa moja.'
-            : 'Unable to refresh live statistics right now. Cached results are preserved.')
-      );
+      if (isFirestoreQuotaError(err)) {
+        setRefreshError(
+          isSw
+            ? 'Kiwango cha usomaji wa bure cha hifadhidata ya wingu kimefikiwa (hurejeshwa saa 6 usiku Pacific). Takwimu za hifadhi zimehifadhiwa.'
+            : 'Cloud database daily free read quota has been reached (resets at midnight Pacific). Showing cached analytics.'
+        );
+      } else {
+        const raw = typeof err?.message === 'string' ? err.message.trim() : '';
+        const looksLikeJson = raw.startsWith('{') && raw.endsWith('}');
+        setRefreshError(
+          !looksLikeJson && raw
+            ? raw
+            : isSw
+              ? 'Imeshindwa kusasisha takwimu za moja kwa moja. Matokeo yaliyohifadhiwa yamehifadhiwa.'
+              : 'Unable to refresh live statistics right now. Cached results are preserved.'
+        );
+      }
     } finally {
       setRefreshing(false);
     }
